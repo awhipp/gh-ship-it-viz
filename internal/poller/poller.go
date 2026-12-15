@@ -97,11 +97,23 @@ func (p *Poller) Run(ctx context.Context) {
 // RefreshRepo re-reads the flows of repo whose cached reads are due. It reports whether repo has a
 // discovered flow. A closed gate or an unknown repo makes no GitHub call.
 func (p *Poller) RefreshRepo(ctx context.Context, repo string) bool {
+	return p.refreshScope(ctx, func(k discovery.Key) bool { return k.Repository == repo })
+}
+
+// RefreshFlow re-reads the flow repo/slug when its cached read is due. It reports whether that flow
+// is discovered. A closed gate or an unknown flow makes no GitHub call.
+func (p *Poller) RefreshFlow(ctx context.Context, repo, slug string) bool {
+	return p.refreshScope(ctx, func(k discovery.Key) bool { return k.Repository == repo && k.Slug == slug })
+}
+
+// refreshScope re-reads the discovered flows that match scope when their cached reads are due. It
+// reports whether any flow matches.
+func (p *Poller) refreshScope(ctx context.Context, scope func(discovery.Key) bool) bool {
 	keys := []discovery.Key{}
 	issues := map[discovery.Key][]discovery.Issue{}
 	p.mu.Lock()
 	for _, k := range p.found.Keys {
-		if k.Repository == repo {
+		if scope(k) {
 			keys = append(keys, k)
 			issues[k] = p.found.Issues[k]
 		}

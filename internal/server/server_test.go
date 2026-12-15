@@ -76,9 +76,11 @@ func TestSnapshotRouteIsRemoved(t *testing.T) {
 }
 
 type staticSource struct {
-	snap      snapshot.Snapshot
-	known     bool
-	refreshed *string
+	snap          snapshot.Snapshot
+	known         bool
+	refreshed     *string
+	flowKnown     bool
+	flowRefreshed *string
 }
 
 func (s staticSource) Snapshot() snapshot.Snapshot { return s.snap }
@@ -88,6 +90,13 @@ func (s staticSource) RefreshRepo(_ context.Context, repo string) bool {
 		*s.refreshed = repo
 	}
 	return s.known
+}
+
+func (s staticSource) RefreshFlow(_ context.Context, repo, slug string) bool {
+	if s.flowRefreshed != nil {
+		*s.flowRefreshed = repo + "/" + slug
+	}
+	return s.flowKnown
 }
 
 func TestOverviewReadyEncodesEnvelopeAndSummaries(t *testing.T) {
@@ -241,6 +250,74 @@ func TestRepoAPIUnknownRepoIsPendingBeforeFirstPoll(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	var got snapshot.RepoDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.State != snapshot.StatePending {
+		t.Errorf("state = %q, want %q", got.State, snapshot.StatePending)
+	}
+}
+
+func TestFlowPageServesEmbeddedPageAtFlowPath(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler(staticSource{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api/flows/flow-a", nil))
+
+	if rec.Code != http.StatusOK || rec.Body.String() != string(web.Page) {
+		t.Errorf("status = %d, want the embedded page with 200", rec.Code)
+	}
+}
+
+func TestFlowAPIRefreshesOnlyRequestedFlowAndEncodesDocument(t *testing.T) {
+	refreshed := ""
+	implementStage := "Implement"
+	src := staticSource{flowKnown: true, flowRefreshed: &refreshed, snap: snapshot.Snapshot{
+		State: snapshot.StateReady,
+		Flows: []snapshot.Flow{{
+			Key: "acme/api/flow-a", Repository: "acme/api", Slug: "flow-a", Stage: &implementStage,
+			Artifacts:    []snapshot.Artifact{{Number: 8, Kind: snapshot.KindTicket, State: "OPEN", Labels: []string{"ship-it:ticket"}}},
+			TicketCounts: &snapshot.TicketCounts{Open: 1},
+		}},
+	}}
+
+	rec := httptest.NewRecorder()
+	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
+
+	if refreshed != "acme/api/flow-a" {
+		t.Errorf("refreshed flow = %q, want acme/api/flow-a", refreshed)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var got snapshot.FlowDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Repository != "acme/api" || got.Slug != "flow-a" || len(got.Issues) != 1 || len(got.Graph.Nodes) != 1 {
+		t.Errorf("document = %+v, want flow-a with one issue and one graph node", got)
+	}
+}
+
+func TestFlowAPIUnknownFlowIsNotFoundOnceReady(t *testing.T) {
+	src := staticSource{snap: snapshot.Snapshot{State: snapshot.StateReady}}
+
+	rec := httptest.NewRecorder()
+	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/missing", nil))
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestFlowAPIUnknownFlowIsPendingBeforeFirstPoll(t *testing.T) {
+	src := staticSource{snap: snapshot.Pending{}.Snapshot()}
+
+	rec := httptest.NewRecorder()
+	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var got snapshot.FlowDocument
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}

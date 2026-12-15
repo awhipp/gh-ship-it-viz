@@ -320,3 +320,101 @@ func TestRefreshRepoSkipsSettledFlowWithUnchangedDiscovery(t *testing.T) {
 		t.Errorf("settled flow reads = %d, want 0 while discovery is unchanged", n)
 	}
 }
+
+func TestRefreshFlowUnknownFlowMakesNoCalls(t *testing.T) {
+	p, rl, clk, _ := newRepoFixture(t)
+	clk.now = clk.now.Add(2 * time.Minute)
+
+	if p.RefreshFlow(context.Background(), "acme/api", "missing") {
+		t.Errorf("RefreshFlow(acme/api, missing) = true, want false for a flow with no discovered key")
+	}
+	if n := rl.total(); n != 0 {
+		t.Errorf("flow reads = %d, want 0", n)
+	}
+}
+
+func TestRefreshFlowReadsOnlyItsOwnFlow(t *testing.T) {
+	p, rl, clk, _ := newRepoFixture(t)
+	clk.now = clk.now.Add(61 * time.Second)
+
+	if !p.RefreshFlow(context.Background(), "acme/api", "flow-a") {
+		t.Fatal("RefreshFlow(acme/api, flow-a) = false, want true")
+	}
+	if n := rl.total(); n != 1 {
+		t.Errorf("flow reads = %d, want 1", n)
+	}
+	if n := rl.count("acme/api/flow-a"); n != 1 {
+		t.Errorf("acme/api/flow-a reads = %d, want 1", n)
+	}
+}
+
+func TestRefreshFlowReadsOnlyFlowsOlderThanSixtySeconds(t *testing.T) {
+	p, rl, clk, _ := newRepoFixture(t)
+
+	clk.now = clk.now.Add(30 * time.Second)
+	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	if n := rl.total(); n != 0 {
+		t.Errorf("reads at 30s = %d, want 0 for a fresh cache entry", n)
+	}
+
+	clk.now = clk.now.Add(31 * time.Second)
+	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	if n := rl.count("acme/api/flow-a"); n != 1 {
+		t.Errorf("reads at 61s = %d, want 1 once the entry is older than 60s", n)
+	}
+}
+
+func TestRefreshFlowPublishesReadErrorToSnapshot(t *testing.T) {
+	p, _, clk, fr := newRepoFixture(t)
+	clk.now = clk.now.Add(61 * time.Second)
+	fr.flowErrRepo, fr.flowErrSlug = "acme/api", "flow-a"
+	fr.flowErr = errors.New("gh issue list: boom")
+
+	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+
+	for _, f := range p.Snapshot().Flows {
+		if f.Key == "acme/api/flow-a" && !strings.Contains(f.ReadError, "boom") {
+			t.Errorf("flow-a readError = %q, want the scoped read error", f.ReadError)
+		}
+	}
+}
+
+func TestFlowRequestAndRepoRequestShareOneRead(t *testing.T) {
+	p, rl, clk, _ := newRepoFixture(t)
+	clk.now = clk.now.Add(61 * time.Second)
+	rl.holdSlug = "flow-a"
+	rl.started = make(chan struct{}, 2)
+	rl.gate = make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	}()
+	<-rl.started
+	go func() {
+		defer wg.Done()
+		p.RefreshRepo(context.Background(), "acme/api")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(rl.gate)
+	wg.Wait()
+
+	if n := rl.count("acme/api/flow-a"); n != 1 {
+		t.Errorf("flow-a reads = %d, want 1 for an overlapping flow and repo request", n)
+	}
+}
+
+func TestRefreshFlowMakesNoCallWhileGateIsClosed(t *testing.T) {
+	p, rl, clk, _ := newRepoFixture(t)
+	clk.now = clk.now.Add(61 * time.Second)
+	p.mu.Lock()
+	p.retryAt = clk.now.Add(10 * time.Minute)
+	p.mu.Unlock()
+
+	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	if n := rl.allCalls(); n != 0 {
+		t.Errorf("gh calls while the gate is closed = %d, want 0", n)
+	}
+}

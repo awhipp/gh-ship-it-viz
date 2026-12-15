@@ -42,6 +42,7 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
   var repoRefreshMs = 60000;
   var pendingRetryMs = 5000;
   var repoMatch = /^\/repos\/([^/]+\/[^/]+)$/.exec(location.pathname);
+  var slugMatch = /^\/repos\/([^/]+\/[^/]+)\/flows\/([^/]+)$/.exec(location.pathname);
   var loading = document.getElementById("loading");
   var notices = document.getElementById("notices");
   var times = document.getElementById("times");
@@ -160,10 +161,13 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     return link;
   }
 
-  function setCrumbs(repo) {
+  function setCrumbs(repo, slug) {
     var home = el("a", "Overview");
     home.href = "/";
-    crumbs.replaceChildren(home, " / ", el("span", repo));
+    var repoCrumb = el(slug ? "a" : "span", repo);
+    if (slug) repoCrumb.href = "/repos/" + repo;
+    crumbs.replaceChildren(home, " / ", repoCrumb);
+    if (slug) crumbs.append(" / ", el("span", slug));
   }
 
   function renderRepoView(repo, d) {
@@ -190,15 +194,52 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     });
   }
 
-  function renderNotFound(repo) {
-    setCrumbs(repo);
+  function renderFlowView(repo, slug, f) {
+    renderHeader(f);
+    setCrumbs(repo, slug);
+    totals.replaceChildren();
+    repos.replaceChildren();
+    if (f.readError) notices.append(el("div", f.readError, "notice"));
+    if (f.state !== "ready") return;
+
+    var t = f.totals;
+    var counters = el("div", null, "counters");
+    counters.append(
+      counter("tickets closed", t.closed + " of " + (t.open + t.closed)),
+      counter("current stage", f.stage || "Unknown"),
+      counter("frontier ticket", t.frontierTicket == null ? "none" : "#" + t.frontierTicket),
+      counter("open blockers", t.openBlockers.length)
+    );
+    totals.append(counters);
+    repos.append(el("h1", slug), el("div", "Repository: " + repo, "meta"));
+
+    var section = el("section", null, "stage-group");
+    section.append(el("h2", "Issues (" + f.issues.length + ")"));
+    f.issues.forEach(function (i) {
+      var link = el("a", null, "card");
+      link.href = i.url;
+      var state = i.state.toLowerCase() + (i.frontier ? ", frontier" : "");
+      link.append(el("div", "#" + i.number + " " + i.title, "card-title"), el("div", i.kind + ", " + state, "meta"));
+      if (i.labels.length > 0) link.append(el("div", i.labels.join(", "), "meta"));
+      if (i.blockers.length > 0) {
+        var blocked = i.blockers.map(function (b) { return "#" + b.number + " (" + b.state.toLowerCase() + ")"; });
+        link.append(el("div", "Blocked by: " + blocked.join(", "), "meta"));
+      }
+      section.append(link);
+    });
+    repos.append(section);
+  }
+
+  function renderNotFound(repo, slug) {
+    setCrumbs(repo, slug);
     loading.hidden = true;
     notices.replaceChildren();
     times.textContent = "";
     totals.replaceChildren();
     var home = el("a", "Back to overview");
     home.href = "/";
-    repos.replaceChildren(el("p", "Repository not found: " + repo + ".", "empty"), home);
+    var what = slug ? "Flow not found: " + repo + "/" + slug + "." : "Repository not found: " + repo + ".";
+    repos.replaceChildren(el("p", what, "empty"), home);
   }
 
   function refreshRepo(repo) {
@@ -219,8 +260,28 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
       });
   }
 
+  function refreshFlow(repo, slug) {
+    fetch("/api/repos/" + repo + "/flows/" + slug, { cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 404) {
+          renderNotFound(repo, slug);
+          return;
+        }
+        return r.json().then(function (d) {
+          renderFlowView(repo, slug, d);
+          setTimeout(function () { refreshFlow(repo, slug); }, d.state === "ready" ? repoRefreshMs : pendingRetryMs);
+        });
+      })
+      .catch(function (err) {
+        notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice"));
+        setTimeout(function () { refreshFlow(repo, slug); }, repoRefreshMs);
+      });
+  }
+
   if (repoMatch) {
     refreshRepo(repoMatch[1]);
+  } else if (slugMatch) {
+    refreshFlow(slugMatch[1], slugMatch[2]);
   } else {
     refresh();
   }

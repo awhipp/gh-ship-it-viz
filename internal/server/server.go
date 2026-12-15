@@ -18,13 +18,14 @@ func Listen() (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
-// Source supplies the snapshot and refreshes one repository's flows when a request for it arrives.
+// Source supplies the snapshot and refreshes the flows of one repository or one flow when a request for it arrives.
 type Source interface {
 	snapshot.Source
 	RefreshRepo(ctx context.Context, repo string) bool
+	RefreshFlow(ctx context.Context, repo, slug string) bool
 }
 
-// Handler serves the embedded page at each level, and the overview and repo data endpoints.
+// Handler serves the embedded page at each level, and the overview, repo, and flow data endpoints.
 func Handler(src Source) http.Handler {
 	mux := http.NewServeMux()
 	page := func(w http.ResponseWriter, _ *http.Request) {
@@ -33,6 +34,7 @@ func Handler(src Source) http.Handler {
 	}
 	mux.HandleFunc("GET /{$}", page)
 	mux.HandleFunc("GET /repos/{owner}/{repo}", page)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/flows/{slug}", page)
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(snapshot.BuildOverview(src.Snapshot()))
@@ -47,6 +49,24 @@ func Handler(src Source) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(snapshot.BuildRepo(repo, s.Flows, s))
+	})
+	mux.HandleFunc("GET /api/repos/{owner}/{repo}/flows/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+		slug := r.PathValue("slug")
+		known := src.RefreshFlow(r.Context(), repo, slug)
+		s := src.Snapshot()
+		if s.State == snapshot.StateReady && !known {
+			http.NotFound(w, r)
+			return
+		}
+		f := snapshot.Flow{Repository: repo, Slug: slug}
+		for _, candidate := range s.Flows {
+			if candidate.Repository == repo && candidate.Slug == slug {
+				f = candidate
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(snapshot.BuildFlow(f, s))
 	})
 	return mux
 }
