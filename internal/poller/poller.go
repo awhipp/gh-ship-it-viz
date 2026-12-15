@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/discovery"
@@ -127,26 +126,29 @@ func (p *Poller) poll(ctx context.Context) bool {
 	}
 
 	if len(jobs) > 0 {
-		sem := make(chan struct{}, maxConcurrentReads)
-		var wg sync.WaitGroup
-		var stopped atomic.Bool
-		for _, job := range jobs {
-			sem <- struct{}{}
-			wg.Add(1)
-			go func(j readJob) {
-				defer wg.Done()
-				defer func() { <-sem }()
-				if stopped.Load() {
-					return
-				}
-				res, readErr := flow.Read(ctx, p.cfg.Runner, j.key.Repository, j.key.Slug)
-				if isRateLimit(readErr) {
-					stopped.Store(true)
-				}
-				outcomes[j.index] = readOutcome{ran: true, res: res, err: readErr}
-			}(job)
+		// Only this loop starts reads and records the stop, so no read starts after a
+		// rate-limit error reaches it.
+		done := make(chan error)
+		next, inFlight, stopped := 0, 0, false
+		for {
+			for !stopped && next < len(jobs) && inFlight < maxConcurrentReads {
+				job := jobs[next]
+				next++
+				inFlight++
+				go func() {
+					res, readErr := flow.Read(ctx, p.cfg.Runner, job.key.Repository, job.key.Slug)
+					outcomes[job.index] = readOutcome{ran: true, res: res, err: readErr}
+					done <- readErr
+				}()
+			}
+			if inFlight == 0 {
+				break
+			}
+			if isRateLimit(<-done) {
+				stopped = true
+			}
+			inFlight--
 		}
-		wg.Wait()
 	}
 
 	warnings := append([]string{}, found.Warnings...)

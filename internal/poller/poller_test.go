@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -438,8 +439,24 @@ func TestPollPropagatesFlowTruncationWarning(t *testing.T) {
 	}
 }
 
-// gatedReadRunner serves nine flows. The read for f1 fails with a rate-limit error only after
-// seven other reads have started, so the first eight reads fill the pool.
+// flowSearchJSON returns discovery results for flows f1 through fn in acme/api.
+func flowSearchJSON(n int) ([]byte, error) {
+	items := make([]map[string]any, 0, n)
+	for i := 1; i <= n; i++ {
+		items = append(items, map[string]any{
+			"repository": map[string]string{"nameWithOwner": "acme/api"},
+			"number":     i,
+			"title":      fmt.Sprintf("[f%d] Map", i),
+			"url":        fmt.Sprintf("https://github.com/acme/api/issues/%d", i),
+			"state":      "OPEN",
+			"updatedAt":  "2026-01-01T00:00:00Z",
+		})
+	}
+	return json.Marshal(items)
+}
+
+// gatedReadRunner serves eight flows. The read for f1 fails with a rate-limit error only after
+// seven other reads have started, so all eight reads run concurrently in the pool.
 type gatedReadRunner struct {
 	started chan struct{}
 	gate    chan struct{}
@@ -454,18 +471,7 @@ func (g *gatedReadRunner) Run(_ context.Context, args ...string) (ghrunner.Resul
 		if argValue(args, "--label") == "ship-it:spec" {
 			return ghrunner.Result{Stdout: []byte("[]")}, nil
 		}
-		items := make([]map[string]any, 0, 9)
-		for i := 1; i <= 9; i++ {
-			items = append(items, map[string]any{
-				"repository": map[string]string{"nameWithOwner": "acme/api"},
-				"number":     i,
-				"title":      fmt.Sprintf("[f%d] Map", i),
-				"url":        fmt.Sprintf("https://github.com/acme/api/issues/%d", i),
-				"state":      "OPEN",
-				"updatedAt":  "2026-01-01T00:00:00Z",
-			})
-		}
-		body, err := json.Marshal(items)
+		body, err := flowSearchJSON(8)
 		if err != nil {
 			return ghrunner.Result{}, err
 		}
@@ -508,6 +514,54 @@ func TestPollStopsNewReadsAfterRateLimit(t *testing.T) {
 	}
 	if published["acme/api/f1"] {
 		t.Errorf("rate-limited flow acme/api/f1 published without cached data")
+	}
+}
+
+// rateLimitEveryReadRunner serves nine flows and fails every flow read with a rate-limit error.
+type rateLimitEveryReadRunner struct {
+	mu       sync.Mutex
+	searches []string
+}
+
+func (r *rateLimitEveryReadRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
+	switch args[0] {
+	case "api":
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	case "search":
+		if argValue(args, "--label") == "ship-it:spec" {
+			return ghrunner.Result{Stdout: []byte("[]")}, nil
+		}
+		body, err := flowSearchJSON(9)
+		if err != nil {
+			return ghrunner.Result{}, err
+		}
+		return ghrunner.Result{Stdout: body}, nil
+	case "issue":
+		r.mu.Lock()
+		r.searches = append(r.searches, argValue(args, "--search"))
+		r.mu.Unlock()
+		return ghrunner.Result{Stderr: []byte("API rate limit exceeded"), ExitCode: 1}, nil
+	}
+	return ghrunner.Result{}, errors.New("unexpected gh command")
+}
+
+func TestPollStartsNoReadAfterRateLimit(t *testing.T) {
+	r := &rateLimitEveryReadRunner{}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+
+	if !p.poll(context.Background()) {
+		t.Fatal("poll() = false, want a rate-limited poll")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.searches) != maxConcurrentReads {
+		t.Errorf("flow reads = %d, want %d (the pool size)", len(r.searches), maxConcurrentReads)
+	}
+	for _, s := range r.searches {
+		if strings.HasPrefix(s, "[f9] ") {
+			t.Errorf("ninth flow was read after a rate-limit error: %s", s)
+		}
 	}
 }
 
