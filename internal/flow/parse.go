@@ -6,18 +6,8 @@ import (
 )
 
 var (
-	slugPattern       = regexp.MustCompile(`^\[([a-z0-9-]+)\] `)
 	syncMarkerPattern = regexp.MustCompile(`<!--\s*ship-it-synced:\s*([0-9a-fA-F]+)\s*-->`)
 )
-
-// SlugFromTitle returns the slug from a leading "[slug] " prefix, or false when absent.
-func SlugFromTitle(title string) (string, bool) {
-	m := slugPattern.FindStringSubmatch(title)
-	if m == nil {
-		return "", false
-	}
-	return m[1], true
-}
 
 // HasSlugPrefix reports whether title begins with "[slug] ".
 func HasSlugPrefix(title, slug string) bool {

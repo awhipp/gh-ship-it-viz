@@ -60,8 +60,7 @@ func ParseBlockedBy(data []byte) ([]Blocker, error) {
 
 // MarkFrontier sets Frontier on the lowest-numbered open ticket whose blockers
 // all have state CLOSED, clearing Frontier on every other ticket.
-// Returns the index of the frontier ticket, or -1 when no ticket qualifies.
-func MarkFrontier(tickets []Issue) int {
+func MarkFrontier(tickets []Issue) {
 	best := -1
 	for i := range tickets {
 		tickets[i].Frontier = false
@@ -78,7 +77,6 @@ func MarkFrontier(tickets []Issue) int {
 	if best >= 0 {
 		tickets[best].Frontier = true
 	}
-	return best
 }
 
 func allBlockersClosed(blockers []Blocker) bool {

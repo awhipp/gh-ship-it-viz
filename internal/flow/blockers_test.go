@@ -237,21 +237,22 @@ func TestMarkFrontier(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			idx := MarkFrontier(tt.tickets)
+			MarkFrontier(tt.tickets)
 			gotNumber := 0
 			count := 0
-			for i, tk := range tt.tickets {
+			for _, tk := range tt.tickets {
+				wantFrontier := tt.wantNumber != 0 && tk.Number == tt.wantNumber
+				if tk.Frontier != wantFrontier {
+					t.Errorf("ticket %d Frontier = %v, want %v", tk.Number, tk.Frontier, wantFrontier)
+				}
 				if tk.Frontier {
 					count++
 					gotNumber = tk.Number
-					if i != idx {
-						t.Errorf("frontier at index %d, returned idx = %d", i, idx)
-					}
 				}
 			}
 			if tt.wantNumber == 0 {
-				if idx != -1 || count != 0 {
-					t.Errorf("got idx=%d count=%d, want -1 and 0", idx, count)
+				if count != 0 {
+					t.Errorf("frontier count = %d, want 0", count)
 				}
 				return
 			}

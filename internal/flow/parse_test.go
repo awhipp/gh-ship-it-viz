@@ -68,27 +68,6 @@ func TestHasSlugPrefix(t *testing.T) {
 	}
 }
 
-func TestSlugFromTitle(t *testing.T) {
-	tests := []struct {
-		title string
-		slug  string
-		ok    bool
-	}{
-		{"[flow-a] Map", "flow-a", true},
-		{"[v2-beta] Spec", "v2-beta", true},
-		{"[flow-a]Missing space", "", false},
-		{"[Flow-A] Uppercase", "", false},
-		{" [flow-a] Leading space", "", false},
-		{"Mentions [flow-a] later", "", false},
-	}
-	for _, tt := range tests {
-		slug, ok := SlugFromTitle(tt.title)
-		if slug != tt.slug || ok != tt.ok {
-			t.Errorf("SlugFromTitle(%q) = %q, %v; want %q, %v", tt.title, slug, ok, tt.slug, tt.ok)
-		}
-	}
-}
-
 func TestBranchFromSpec(t *testing.T) {
 	fullIssues := loadFixtureIssues(t, "issues_full.json")
 	var specWithBranch string
