@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os/exec"
@@ -17,16 +19,70 @@ func Listen() (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
-// Handler serves the embedded page at / and the snapshot at /api/snapshot.
-func Handler(src snapshot.Source) http.Handler {
+// Source supplies the snapshot and refreshes the flows of one repository or one flow when a request for it arrives.
+type Source interface {
+	snapshot.Source
+	RefreshRepo(ctx context.Context, repo string) bool
+	RefreshFlow(ctx context.Context, repo, slug string) bool
+}
+
+// Handler serves the embedded page at each level, and the overview, repo, and flow data endpoints.
+func Handler(src Source) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+	page := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(web.Page)
+	}
+	mux.HandleFunc("GET /{$}", page)
+	mux.HandleFunc("GET /repos/{owner}/{repo}", page)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/flows/{slug}", page)
+	mux.HandleFunc("GET /vendor/dagre/{file}", func(w http.ResponseWriter, r *http.Request) {
+		// Only the browser build is served; the LICENSE and legal notice stay embedded.
+		file := r.PathValue("file")
+		if file != "dagre.min.js" {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := fs.ReadFile(web.Vendor, "vendor/dagre/"+file)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write(body)
 	})
-	mux.HandleFunc("GET /api/snapshot", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(src.Snapshot())
+		json.NewEncoder(w).Encode(snapshot.BuildOverview(src.Snapshot()))
+	})
+	mux.HandleFunc("GET /api/repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+		known := src.RefreshRepo(r.Context(), repo)
+		s := src.Snapshot()
+		if s.State == snapshot.StateReady && !known {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(snapshot.BuildRepo(repo, s.Flows, s))
+	})
+	mux.HandleFunc("GET /api/repos/{owner}/{repo}/flows/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+		slug := r.PathValue("slug")
+		known := src.RefreshFlow(r.Context(), repo, slug)
+		s := src.Snapshot()
+		if s.State == snapshot.StateReady && !known {
+			http.NotFound(w, r)
+			return
+		}
+		f := snapshot.Flow{Repository: repo, Slug: slug}
+		for _, candidate := range s.Flows {
+			if candidate.Repository == repo && candidate.Slug == slug {
+				f = candidate
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(snapshot.BuildFlow(f, s))
 	})
 	return mux
 }

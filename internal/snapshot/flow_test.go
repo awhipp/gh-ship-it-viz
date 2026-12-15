@@ -1,0 +1,160 @@
+package snapshot
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/awhipp/gh-ship-it-viz/internal/stage"
+)
+
+func nodeByNumber(t *testing.T, g Graph, n int) GraphNode {
+	t.Helper()
+	for _, node := range g.Nodes {
+		if node.Number == n {
+			return node
+		}
+	}
+	t.Fatalf("graph has no node %d", n)
+	return GraphNode{}
+}
+
+func TestBuildGraphMarksEachNodeWithOneStatePerPrecedence(t *testing.T) {
+	open := []Blocker{{Number: 99, State: "OPEN"}}
+	g := BuildGraph([]Artifact{
+		{Number: 1, Kind: KindTicket, State: "CLOSED", Blockers: open, Labels: []string{"ship-it:validated"}},
+		{Number: 2, Kind: KindTicket, State: "OPEN", Blockers: open, Labels: []string{"ship-it:validated"}},
+		{Number: 3, Kind: KindTicket, State: "OPEN", Labels: []string{"ship-it:reviewed", "ship-it:validated"}},
+		{Number: 4, Kind: KindTicket, State: "OPEN", Labels: []string{"ship-it:validated"}},
+		{Number: 5, Kind: KindTicket, State: "OPEN", Labels: []string{"ship-it:ticket"}},
+		{Number: 6, Kind: KindSpec, State: "CLOSED"},
+	})
+
+	want := map[int]string{1: "closed", 2: "blocked", 3: "reviewed", 4: "validated", 5: "open", 6: "closed"}
+	for n, mark := range want {
+		if got := nodeByNumber(t, g, n).Mark; got != mark {
+			t.Errorf("node %d mark = %q, want %q", n, got, mark)
+		}
+	}
+}
+
+func TestBuildGraphEdgesRunFromBlockerToBlockedAndAreDistinct(t *testing.T) {
+	g := BuildGraph([]Artifact{
+		{Number: 10, Kind: KindTicket, State: "CLOSED"},
+		{Number: 11, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{{Number: 10, State: "CLOSED"}, {Number: 10, State: "CLOSED"}}},
+	})
+
+	want := []GraphEdge{{From: 10, To: 11}}
+	if !reflect.DeepEqual(g.Edges, want) {
+		t.Errorf("edges = %+v, want %+v", g.Edges, want)
+	}
+}
+
+func TestBuildGraphExternalBlockerIsOneMarklessNode(t *testing.T) {
+	ext := Blocker{Number: 42, Title: "Shared auth", URL: "https://github.com/otherorg/shared/issues/42", State: "OPEN"}
+	g := BuildGraph([]Artifact{
+		{Number: 11, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{ext}},
+		{Number: 12, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{ext}},
+	})
+
+	var externals []GraphNode
+	for _, n := range g.Nodes {
+		if n.External {
+			externals = append(externals, n)
+		}
+	}
+	want := []GraphNode{{Number: 42, Title: "Shared auth", URL: ext.URL, State: "OPEN", External: true}}
+	if !reflect.DeepEqual(externals, want) {
+		t.Errorf("external nodes = %+v, want %+v", externals, want)
+	}
+	if len(g.Edges) != 2 {
+		t.Errorf("edges = %d, want 2 (one per blocked ticket)", len(g.Edges))
+	}
+}
+
+func TestBuildGraphFrontierFlagOnlyOnFrontierTicket(t *testing.T) {
+	g := BuildGraph([]Artifact{
+		{Number: 1, Kind: KindTicket, State: "OPEN", Frontier: true},
+		{Number: 2, Kind: KindTicket, State: "OPEN"},
+	})
+
+	if !nodeByNumber(t, g, 1).Frontier || nodeByNumber(t, g, 2).Frontier {
+		t.Errorf("frontier flags = %v and %v, want true only on node 1", nodeByNumber(t, g, 1).Frontier, nodeByNumber(t, g, 2).Frontier)
+	}
+}
+
+func TestBuildFlowTotalsCountsFrontierAndDistinctOpenBlockers(t *testing.T) {
+	stageName := stage.Implement
+	d := BuildFlow(Flow{
+		Repository:   "acme/api",
+		Slug:         "flow-a",
+		Stage:        &stageName,
+		TicketCounts: &TicketCounts{Closed: 1, Open: 2, OpenValidated: 1},
+		Artifacts: []Artifact{
+			{Number: 10, Kind: KindTicket, State: "CLOSED"},
+			{Number: 11, Kind: KindTicket, State: "OPEN", Frontier: true, Blockers: []Blocker{{Number: 10, State: "CLOSED"}, {Number: 42, Title: "Shared", State: "OPEN"}}},
+			{Number: 12, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{{Number: 42, Title: "Shared", State: "OPEN"}}},
+		},
+	}, Snapshot{State: StateReady})
+
+	if d.Totals.Closed != 1 || d.Totals.Open != 2 || d.Totals.OpenValidated != 1 {
+		t.Errorf("counts = %d/%d/%d, want 1/2/1", d.Totals.Closed, d.Totals.Open, d.Totals.OpenValidated)
+	}
+	if d.Totals.FrontierTicket == nil || *d.Totals.FrontierTicket != 11 {
+		t.Errorf("frontierTicket = %v, want 11", d.Totals.FrontierTicket)
+	}
+	if d.Totals.CurrentStage == nil || *d.Totals.CurrentStage != stage.Implement {
+		t.Errorf("currentStage = %v, want %q", d.Totals.CurrentStage, stage.Implement)
+	}
+	wantBlockers := []Blocker{{Number: 42, Title: "Shared", State: "OPEN"}}
+	if !reflect.DeepEqual(d.Totals.OpenBlockers, wantBlockers) {
+		t.Errorf("openBlockers = %+v, want %+v", d.Totals.OpenBlockers, wantBlockers)
+	}
+}
+
+func TestBuildFlowNoFrontierTicketIsNull(t *testing.T) {
+	d := BuildFlow(Flow{Repository: "acme/api", Slug: "flow-a", TicketCounts: &TicketCounts{Open: 1},
+		Artifacts: []Artifact{{Number: 5, Kind: KindTicket, State: "OPEN"}}}, Snapshot{State: StateReady})
+
+	body, err := json.Marshal(d.Totals)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !strings.Contains(string(body), `"frontierTicket":null`) {
+		t.Errorf("totals = %s, want frontierTicket null", body)
+	}
+}
+
+func TestBuildFlowNilTicketCountsReportsZeroTotals(t *testing.T) {
+	d := BuildFlow(Flow{Repository: "acme/api", Slug: "flow-a", ReadError: "gh issue list: boom",
+		Artifacts: []Artifact{{Number: 5, Kind: KindTicket, State: "OPEN", Frontier: true, Blockers: []Blocker{{Number: 6, State: "OPEN"}}}}},
+		Snapshot{State: StateReady})
+
+	if d.Totals.Closed != 0 || d.Totals.Open != 0 || d.Totals.OpenValidated != 0 {
+		t.Errorf("counts = %d/%d/%d, want zeros", d.Totals.Closed, d.Totals.Open, d.Totals.OpenValidated)
+	}
+	if d.Totals.FrontierTicket != nil || len(d.Totals.OpenBlockers) != 0 {
+		t.Errorf("frontierTicket %v openBlockers %v, want null and none", d.Totals.FrontierTicket, d.Totals.OpenBlockers)
+	}
+	if d.ReadError != "gh issue list: boom" {
+		t.Errorf("readError = %q, want the flow read error", d.ReadError)
+	}
+}
+
+func TestBuildFlowPendingDocumentHasEmptyLists(t *testing.T) {
+	d := BuildFlow(Flow{Repository: "acme/api", Slug: "flow-a"}, Pending{}.Snapshot())
+
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, field := range []string{`"issues":null`, `"badges":null`, `"nodes":null`, `"edges":null`} {
+		if strings.Contains(string(body), field) {
+			t.Errorf("document carries %s: %s", field, body)
+		}
+	}
+	if d.State != StatePending {
+		t.Errorf("state = %q, want %q", d.State, StatePending)
+	}
+}
