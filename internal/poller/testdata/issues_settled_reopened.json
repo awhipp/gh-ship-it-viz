@@ -1,0 +1,42 @@
+[
+  {
+    "number": 1,
+    "title": "[alpha] Map",
+    "url": "https://github.com/acme/app/issues/1",
+    "body": "Closed map.",
+    "labels": [{"name": "ship-it:map"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 2,
+    "title": "[alpha] Spec",
+    "url": "https://github.com/acme/app/issues/2",
+    "body": "## Source\n- **Branch**: feat/alpha\n\n## Problem\nReopened for follow-up.\n",
+    "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 3,
+    "title": "[alpha] Ticket: ship",
+    "url": "https://github.com/acme/app/issues/3",
+    "body": "Shipped.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 4,
+    "title": "[alpha] Ticket: follow-up",
+    "url": "https://github.com/acme/app/issues/4",
+    "body": "Next step.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  }
+]

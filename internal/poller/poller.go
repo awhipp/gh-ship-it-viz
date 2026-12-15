@@ -13,6 +13,8 @@ import (
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
 
+const maxConcurrentReads = 8
+
 // Config holds the inputs for a Poller. Nil Now and Wait use the real clock.
 type Config struct {
 	Runner   ghrunner.Runner
@@ -24,9 +26,10 @@ type Config struct {
 
 // Poller runs discovery and flow reads on an interval and publishes the latest snapshot.
 type Poller struct {
-	cfg  Config
-	mu   sync.Mutex
-	snap snapshot.Snapshot
+	cfg   Config
+	cache *flowCache
+	mu    sync.Mutex
+	snap  snapshot.Snapshot
 }
 
 // New returns a Poller that serves the pending snapshot until its first poll completes.
@@ -39,7 +42,7 @@ func New(cfg Config) *Poller {
 	}
 	snap := snapshot.Pending{}.Snapshot()
 	snap.IntervalSeconds = int(cfg.Interval / time.Second)
-	return &Poller{cfg: cfg, snap: snap}
+	return &Poller{cfg: cfg, cache: newFlowCache(), snap: snap}
 }
 
 // Snapshot returns the latest published snapshot.
@@ -73,9 +76,21 @@ func nextStart(prevStart, now time.Time, interval time.Duration) time.Time {
 	return next
 }
 
-// poll runs discovery and reads each discovered flow sequentially. A discovery failure keeps
-// the previous snapshot and sets the banner; a flow read failure records readError on that
-// flow and continues.
+type readJob struct {
+	index int
+	key   discovery.Key
+}
+
+type readOutcome struct {
+	ran bool
+	res flow.Result
+	err error
+}
+
+// poll runs discovery, reads flows that need a reread through a bounded worker pool, and
+// publishes one snapshot. A discovery failure keeps the previous snapshot and sets the banner;
+// a flow read failure preserves previous flow data (or discovered links on a first read) with
+// readError set and continues.
 func (p *Poller) poll(ctx context.Context) {
 	owners, err := discovery.Owners(ctx, p.cfg.Runner, p.cfg.Login)
 	var found discovery.Result
@@ -91,27 +106,56 @@ func (p *Poller) poll(ctx context.Context) {
 		return
 	}
 
+	p.cache.prune(found.Keys)
+
+	outcomes := make([]readOutcome, len(found.Keys))
+	var jobs []readJob
+	for i, k := range found.Keys {
+		if p.cache.needsReread(k, found.Issues[k]) {
+			jobs = append(jobs, readJob{index: i, key: k})
+		}
+	}
+
+	if len(jobs) > 0 {
+		sem := make(chan struct{}, maxConcurrentReads)
+		var wg sync.WaitGroup
+		for _, job := range jobs {
+			sem <- struct{}{}
+			wg.Add(1)
+			go func(j readJob) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				res, readErr := flow.Read(ctx, p.cfg.Runner, j.key.Repository, j.key.Slug)
+				outcomes[j.index] = readOutcome{ran: true, res: res, err: readErr}
+			}(job)
+		}
+		wg.Wait()
+	}
+
 	warnings := append([]string{}, found.Warnings...)
 	flows := make([]snapshot.Flow, 0, len(found.Keys))
 	repos := []string{}
-	for _, k := range found.Keys {
+	for i, k := range found.Keys {
 		if len(repos) == 0 || repos[len(repos)-1] != k.Repository {
 			repos = append(repos, k.Repository)
 		}
-		res, readErr := flow.Read(ctx, p.cfg.Runner, k.Repository, k.Slug)
-		if readErr != nil {
-			flows = append(flows, snapshot.Flow{
-				Key:        k.String(),
-				Repository: k.Repository,
-				Slug:       k.Slug,
-				Badges:     []snapshot.Badge{},
-				Artifacts:  discoveredArtifacts(found.Issues[k]),
-				ReadError:  readErr.Error(),
-			})
+		if !outcomes[i].ran {
+			if cached, cachedWarnings, ok := p.cache.get(k); ok {
+				warnings = append(warnings, cachedWarnings...)
+				flows = append(flows, cached)
+				continue
+			}
+		}
+		if outcomes[i].err != nil {
+			f, cachedWarnings := p.cache.recordError(k, found.Issues[k], outcomes[i].err)
+			warnings = append(warnings, cachedWarnings...)
+			flows = append(flows, f)
 			continue
 		}
-		warnings = append(warnings, res.Warnings...)
-		flows = append(flows, flowToSnapshot(k, res))
+		f := flowToSnapshot(k, outcomes[i].res)
+		p.cache.put(k, found.Issues[k], f, outcomes[i].res.Warnings)
+		warnings = append(warnings, outcomes[i].res.Warnings...)
+		flows = append(flows, f)
 	}
 
 	completed := p.cfg.Now()

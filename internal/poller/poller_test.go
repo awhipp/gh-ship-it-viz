@@ -57,16 +57,16 @@ func (c *fakeClock) Wait(ctx context.Context, d time.Duration) bool {
 // fakeRunner serves recorded fixtures for owners, discovery search, flow issue list, and pr list.
 // The owners call advances the clock by cost, which models a slow poll.
 type fakeRunner struct {
-	clock        *fakeClock
-	cost         time.Duration
-	searchErr    error
-	useMapSpec   bool
-	flowErrRepo  string
-	flowErrSlug  string
-	flowErr      error
-	truncateRepo string
-	inFlight     atomic.Int32
-	maxFlight    atomic.Int32
+	clock              *fakeClock
+	cost               time.Duration
+	searchErr          error
+	useMapSpec         bool
+	flowErrRepo        string
+	flowErrSlug        string
+	flowErr            error
+	truncateRepo       string
+	inFlight           atomic.Int32
+	maxDiscoveryFlight atomic.Int32
 }
 
 func argValue(args []string, flag string) string {
@@ -81,10 +81,12 @@ func argValue(args []string, flag string) string {
 func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
 	n := f.inFlight.Add(1)
 	defer f.inFlight.Add(-1)
-	for {
-		m := f.maxFlight.Load()
-		if n <= m || f.maxFlight.CompareAndSwap(m, n) {
-			break
+	if args[0] == "api" || args[0] == "search" {
+		for {
+			m := f.maxDiscoveryFlight.Load()
+			if n <= m || f.maxDiscoveryFlight.CompareAndSwap(m, n) {
+				break
+			}
 		}
 	}
 
@@ -489,8 +491,8 @@ func TestRunStartsNextPollOneIntervalAfterStartOrImmediately(t *testing.T) {
 			if p.Snapshot().NextPollAt == nil {
 				t.Errorf("nextPollAt not set after a poll")
 			}
-			if n := r.maxFlight.Load(); n != 1 {
-				t.Errorf("max concurrent gh calls = %d, want 1 (polls must not overlap)", n)
+			if n := r.maxDiscoveryFlight.Load(); n != 1 {
+				t.Errorf("max concurrent gh calls during discovery = %d, want 1 (polls must not overlap)", n)
 			}
 		})
 	}

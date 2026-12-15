@@ -1,0 +1,9 @@
+[
+  {
+    "number": 20,
+    "state": "MERGED",
+    "url": "https://github.com/acme/app/pull/20",
+    "body": "Merged release.\n<!-- ship-it-synced: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->",
+    "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+]

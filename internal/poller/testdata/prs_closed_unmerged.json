@@ -1,0 +1,9 @@
+[
+  {
+    "number": 22,
+    "state": "CLOSED",
+    "url": "https://github.com/acme/svc/pull/22",
+    "body": "Closed without merge.\n<!-- ship-it-synced: cccccccccccccccccccccccccccccccccccccccc -->",
+    "headRefOid": "cccccccccccccccccccccccccccccccccccccccc"
+  }
+]
