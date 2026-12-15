@@ -4,11 +4,24 @@
 <meta charset="utf-8">
 <title>gh ship-it-viz</title>
 <style>
-body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1f2328; }
-.notice { background: #fff8c5; border: 1px solid #d4a72c; padding: .4rem .6rem; margin: .3rem 0; }
-.repo { margin-top: 1.2rem; }
-.repo h2 { font-size: 1.05rem; margin: .3rem 0; }
-.flow { margin-left: 1rem; }
+body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1f2328; line-height: 1.4; }
+.notice { background: #fff8c5; border: 1px solid #d4a72c; padding: .4rem .6rem; margin: .3rem 0; border-radius: 4px; }
+.repo { margin-top: 1.4rem; }
+.repo h2 { font-size: 1.05rem; margin: .3rem 0 .5rem; border-bottom: 1px solid #d0d7de; padding-bottom: .2rem; }
+.flow { margin: .6rem 0 .8rem 1rem; padding: .5rem .7rem; border: 1px solid #d0d7de; border-radius: 6px; }
+.flow-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.flow-slug { font-size: 1rem; }
+.meta { color: #59636e; font-size: .85rem; }
+.progress { margin-top: .3rem; font-size: .9rem; color: #1f2328; }
+.artifacts { margin-top: .35rem; font-size: .9rem; }
+.artifact-group { margin: .2rem 0; }
+.group-label { font-weight: 600; margin-right: .4rem; color: #59636e; }
+.artifact-item { margin-right: .6rem; }
+.artifact-item a, .artifact-group a { color: #0969da; text-decoration: none; }
+.artifact-item a:hover, .artifact-group a:hover { text-decoration: underline; }
+.badge { display: inline-block; padding: .1rem .45rem; border-radius: 999px; font-size: .8rem; font-weight: 600; }
+.badge.error { background: #ffebe9; border: 1px solid #cf222e; color: #cf222e; }
+.badge.warn { background: #fff8c5; border: 1px solid #d4a72c; color: #9a6700; margin-left: .4rem; }
 footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 </style>
 </head>
@@ -27,15 +40,79 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
   var flows = document.getElementById("flows");
   var footer = document.getElementById("footer");
 
+  var artifactGroups = [
+    { kind: "map", label: "Map" },
+    { kind: "decision", label: "Decision tickets" },
+    { kind: "spec", label: "Spec" },
+    { kind: "ticket", label: "Tickets" },
+    { kind: "bug", label: "Bugs" }
+  ];
+
   function el(tag, text, cls) {
     var n = document.createElement(tag);
-    n.textContent = text;
+    if (text != null) n.textContent = text;
     if (cls) n.className = cls;
     return n;
   }
 
+  function link(href, text) {
+    var a = document.createElement("a");
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener";
+    a.textContent = text;
+    return a;
+  }
+
   function clock(iso) {
     return iso ? new Date(iso).toLocaleTimeString() : "-";
+  }
+
+  function renderFlow(f) {
+    var row = el("article", null, "flow");
+
+    var header = el("div", null, "flow-header");
+    header.append(el("strong", f.slug, "flow-slug"));
+    if (f.branch) header.append(el("span", "branch: " + f.branch, "meta"));
+    if (f.specStateReason) header.append(el("span", "spec: " + f.specStateReason, "meta"));
+    if (f.readError) header.append(el("span", "Read error: " + f.readError, "badge error"));
+    row.append(header);
+
+    if (f.ticketCounts) {
+      var tc = f.ticketCounts;
+      row.append(el(
+        "div",
+        "Tickets: " + tc.closed + " closed, " + tc.open + " open, " + tc.openValidated + " open validated",
+        "progress"
+      ));
+    }
+
+    var artifactsEl = el("div", null, "artifacts");
+    var list = f.artifacts || [];
+    artifactGroups.forEach(function (g) {
+      var items = list.filter(function (a) { return a.kind === g.kind; });
+      if (items.length === 0) return;
+      var group = el("div", null, "artifact-group");
+      group.append(el("span", g.label + ":", "group-label"));
+      items.forEach(function (a) {
+        var span = el("span", null, "artifact-item");
+        span.append(link(a.url, "#" + a.number + " " + a.title + " (" + a.state + ")"));
+        group.append(span);
+      });
+      artifactsEl.append(group);
+    });
+
+    if (f.pullRequest) {
+      var pr = f.pullRequest;
+      var prGroup = el("div", null, "artifact-group");
+      prGroup.append(el("span", "Branch pull request:", "group-label"));
+      prGroup.append(link(pr.url, "#" + pr.number + " (" + pr.state + ")"));
+      if (pr.stale) prGroup.append(el("span", "PR body stale", "badge warn"));
+      artifactsEl.append(prGroup);
+    }
+
+    if (artifactsEl.childNodes.length > 0) row.append(artifactsEl);
+    return row;
   }
 
   function render(s) {
@@ -54,7 +131,7 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
       var section = el("section", null, "repo");
       section.append(el("h2", repo));
       (s.flows || []).forEach(function (f) {
-        if (f.repository === repo) section.append(el("div", f.slug, "flow"));
+        if (f.repository === repo) section.append(renderFlow(f));
       });
       flows.append(section);
     });

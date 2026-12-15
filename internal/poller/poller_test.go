@@ -15,14 +15,24 @@ import (
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 )
 
-// searchJSON is the recorded search output shared with the discovery tests.
-var searchJSON = func() string {
-	body, err := os.ReadFile(filepath.Join("..", "discovery", "testdata", "search_poll.json"))
+func mustReadFixture(parts ...string) []byte {
+	body, err := os.ReadFile(filepath.Join(parts...))
 	if err != nil {
 		panic(err)
 	}
-	return string(body)
-}()
+	return body
+}
+
+var (
+	searchJSON        = mustReadFixture("..", "discovery", "testdata", "search_poll.json")
+	searchMapJSON     = mustReadFixture("..", "discovery", "testdata", "search_map.json")
+	searchSpecJSON    = mustReadFixture("..", "discovery", "testdata", "search_spec.json")
+	issuesFullJSON    = mustReadFixture("..", "flow", "testdata", "issues_full.json")
+	issuesClosedJSON  = mustReadFixture("..", "flow", "testdata", "issues_closed_merged.json")
+	issuesTruncJSON   = mustReadFixture("..", "flow", "testdata", "issues_truncated.json")
+	prsOpenSyncedJSON = mustReadFixture("..", "flow", "testdata", "prs_open_synced.json")
+	prsStatesJSON     = mustReadFixture("..", "flow", "testdata", "prs_states.json")
+)
 
 // fakeClock is a fake Now and Wait. Each Wait advances it and stops Run after stopAfter waits.
 type fakeClock struct {
@@ -43,14 +53,28 @@ func (c *fakeClock) Wait(ctx context.Context, d time.Duration) bool {
 	return ctx.Err() == nil
 }
 
-// fakeRunner answers the owners call with a fixed org list and the search calls with searchOut.
+// fakeRunner serves recorded fixtures for owners, discovery search, flow issue list, and pr list.
 // The owners call advances the clock by cost, which models a slow poll.
 type fakeRunner struct {
-	clock     *fakeClock
-	cost      time.Duration
-	searchErr error
-	inFlight  atomic.Int32
-	maxFlight atomic.Int32
+	clock        *fakeClock
+	cost         time.Duration
+	searchErr    error
+	useMapSpec   bool
+	flowErrRepo  string
+	flowErrSlug  string
+	flowErr      error
+	truncateRepo string
+	inFlight     atomic.Int32
+	maxFlight    atomic.Int32
+}
+
+func argValue(args []string, flag string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == flag {
+			return args[i+1]
+		}
+	}
+	return ""
 }
 
 func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
@@ -63,16 +87,46 @@ func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, er
 		}
 	}
 
-	if args[0] == "api" {
+	switch args[0] {
+	case "api":
 		if f.clock != nil {
 			f.clock.now = f.clock.now.Add(f.cost)
 		}
 		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	case "search":
+		if f.searchErr != nil {
+			return ghrunner.Result{}, f.searchErr
+		}
+		if f.useMapSpec {
+			if argValue(args, "--label") == "ship-it:spec" {
+				return ghrunner.Result{Stdout: searchSpecJSON}, nil
+			}
+			return ghrunner.Result{Stdout: searchMapJSON}, nil
+		}
+		if argValue(args, "--label") == "ship-it:spec" {
+			return ghrunner.Result{Stdout: []byte("[]")}, nil
+		}
+		return ghrunner.Result{Stdout: searchJSON}, nil
+	case "issue":
+		repo := argValue(args, "--repo")
+		search := argValue(args, "--search")
+		if f.flowErr != nil && repo == f.flowErrRepo && (f.flowErrSlug == "" || strings.HasPrefix(search, "["+f.flowErrSlug+"]")) {
+			return ghrunner.Result{}, f.flowErr
+		}
+		if f.truncateRepo != "" && repo == f.truncateRepo {
+			return ghrunner.Result{Stdout: issuesTruncJSON}, nil
+		}
+		if repo == "acme/api" {
+			return ghrunner.Result{Stdout: issuesFullJSON}, nil
+		}
+		return ghrunner.Result{Stdout: issuesClosedJSON}, nil
+	case "pr":
+		if argValue(args, "--repo") == "acme/api" {
+			return ghrunner.Result{Stdout: prsOpenSyncedJSON}, nil
+		}
+		return ghrunner.Result{Stdout: prsStatesJSON}, nil
 	}
-	if f.searchErr != nil {
-		return ghrunner.Result{}, f.searchErr
-	}
-	return ghrunner.Result{Stdout: []byte(searchJSON)}, nil
+	return ghrunner.Result{}, errors.New("unexpected gh command")
 }
 
 var t0 = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -93,10 +147,53 @@ func TestPollPublishesSnapshot(t *testing.T) {
 	if want := []string{"acme/api", "octocat/tools"}; !reflect.DeepEqual(got.Repositories, want) {
 		t.Errorf("repositories = %q, want %q", got.Repositories, want)
 	}
-	wantFlows := []snapshot.Flow{{Repository: "acme/api", Slug: "flow-a"}, {Repository: "octocat/tools", Slug: "flow-b"}}
-	if !reflect.DeepEqual(got.Flows, wantFlows) {
-		t.Errorf("flows = %v, want %v", got.Flows, wantFlows)
+	if len(got.Flows) != 2 {
+		t.Fatalf("flows len = %d, want 2", len(got.Flows))
 	}
+
+	fa := got.Flows[0]
+	if fa.Key != "acme/api/flow-a" || fa.Repository != "acme/api" || fa.Slug != "flow-a" {
+		t.Errorf("flow 0 identity = (%q, %q, %q)", fa.Key, fa.Repository, fa.Slug)
+	}
+	if fa.Stage != nil {
+		t.Errorf("flow 0 stage = %v, want nil", fa.Stage)
+	}
+	if fa.Branch != "feat/flow-a" {
+		t.Errorf("flow 0 branch = %q, want %q", fa.Branch, "feat/flow-a")
+	}
+	wantCountsA := snapshot.TicketCounts{Closed: 1, Open: 3, OpenValidated: 2}
+	if fa.TicketCounts == nil || *fa.TicketCounts != wantCountsA {
+		t.Errorf("flow 0 ticketCounts = %+v, want %+v", fa.TicketCounts, wantCountsA)
+	}
+	if fa.PullRequest == nil || fa.PullRequest.Number != 16 || fa.PullRequest.State != "OPEN" || fa.PullRequest.Stale {
+		t.Errorf("flow 0 pullRequest = %+v, want PR 16 OPEN fresh", fa.PullRequest)
+	}
+	if fa.ReadError != "" {
+		t.Errorf("flow 0 readError = %q, want empty", fa.ReadError)
+	}
+	kindCounts := map[string]int{}
+	for _, a := range fa.Artifacts {
+		kindCounts[a.Kind]++
+	}
+	wantKinds := map[string]int{
+		snapshot.KindMap:      1,
+		snapshot.KindDecision: 4,
+		snapshot.KindSpec:     1,
+		snapshot.KindTicket:   4,
+		snapshot.KindBug:      2,
+	}
+	if !reflect.DeepEqual(kindCounts, wantKinds) {
+		t.Errorf("flow 0 artifact kind counts = %v, want %v", kindCounts, wantKinds)
+	}
+
+	fb := got.Flows[1]
+	if fb.Key != "octocat/tools/flow-b" || fb.SpecStateReason != "COMPLETED" {
+		t.Errorf("flow 1 = (%q, specStateReason=%q), want octocat/tools/flow-b COMPLETED", fb.Key, fb.SpecStateReason)
+	}
+	if fb.PullRequest == nil || fb.PullRequest.State != "MERGED" {
+		t.Errorf("flow 1 pullRequest = %+v, want MERGED PR kept for provenance", fb.PullRequest)
+	}
+
 	if got.IntervalSeconds != 60 {
 		t.Errorf("intervalSeconds = %d, want 60", got.IntervalSeconds)
 	}
@@ -105,6 +202,70 @@ func TestPollPublishesSnapshot(t *testing.T) {
 	}
 	if got.Banner != "" {
 		t.Errorf("banner = %q, want empty", got.Banner)
+	}
+}
+
+func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
+	r := &fakeRunner{
+		useMapSpec:  true,
+		flowErrRepo: "octocat/tools",
+		flowErrSlug: "flow-a",
+		flowErr:     errors.New("timeout reading issues"),
+	}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+
+	p.poll(context.Background())
+
+	got := p.Snapshot()
+	if got.State != snapshot.StateReady {
+		t.Fatalf("state = %q, want %q", got.State, snapshot.StateReady)
+	}
+	if len(got.Flows) != 3 {
+		t.Fatalf("flows len = %d, want 3", len(got.Flows))
+	}
+
+	fa := got.Flows[1]
+	if fa.Key != "octocat/tools/flow-a" {
+		t.Fatalf("flow 1 key = %q, want octocat/tools/flow-a", fa.Key)
+	}
+	if !strings.Contains(fa.ReadError, "timeout reading issues") {
+		t.Errorf("flow 1 readError = %q, want timeout error", fa.ReadError)
+	}
+	if fa.Stage != nil {
+		t.Errorf("flow 1 stage = %v, want nil", fa.Stage)
+	}
+	if fa.TicketCounts != nil {
+		t.Errorf("flow 1 ticketCounts = %+v, want nil on failed first read", fa.TicketCounts)
+	}
+	if len(fa.Artifacts) != 2 ||
+		fa.Artifacts[0].Kind != snapshot.KindMap || fa.Artifacts[0].Number != 3 ||
+		fa.Artifacts[1].Kind != snapshot.KindSpec || fa.Artifacts[1].Number != 4 {
+		t.Errorf("flow 1 artifacts = %+v, want discovered map issue 3 and spec issue 4 links", fa.Artifacts)
+	}
+
+	fb := got.Flows[2]
+	if fb.ReadError != "" {
+		t.Errorf("flow 2 readError = %q, want empty (poll must continue)", fb.ReadError)
+	}
+	if fb.PullRequest == nil || fb.PullRequest.State != "MERGED" {
+		t.Errorf("flow 2 pullRequest = %+v, want MERGED PR", fb.PullRequest)
+	}
+}
+
+func TestPollPropagatesFlowTruncationWarning(t *testing.T) {
+	r := &fakeRunner{truncateRepo: "acme/api"}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+
+	p.poll(context.Background())
+
+	got := p.Snapshot()
+	if len(got.Warnings) != 1 {
+		t.Fatalf("warnings = %q, want 1 flow truncation warning", got.Warnings)
+	}
+	for _, want := range []string{"acme/api", "flow-a"} {
+		if !strings.Contains(got.Warnings[0], want) {
+			t.Errorf("warning %q does not name %q", got.Warnings[0], want)
+		}
 	}
 }
 

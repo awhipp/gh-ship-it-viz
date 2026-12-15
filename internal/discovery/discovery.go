@@ -26,9 +26,25 @@ type Key struct {
 	Slug       string
 }
 
-// Result holds the flow keys and truncation warnings from one discovery pass.
+// String returns the canonical "<repository>/<slug>" key string.
+func (k Key) String() string {
+	return k.Repository + "/" + k.Slug
+}
+
+// Issue is one map or spec issue returned by discovery search.
+type Issue struct {
+	Number    int
+	Title     string
+	URL       string
+	State     string
+	UpdatedAt string
+	Label     string
+}
+
+// Result holds the flow keys, discovered map and spec issues, and truncation warnings.
 type Result struct {
 	Keys     []Key
+	Issues   map[Key][]Issue
 	Warnings []string
 }
 
@@ -36,7 +52,11 @@ type searchItem struct {
 	Repository struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"repository"`
-	Title string `json:"title"`
+	Number    int    `json:"number"`
+	Title     string `json:"title"`
+	URL       string `json:"url"`
+	State     string `json:"state"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
 // SlugFromTitle returns the slug in a leading "[slug] " prefix, or false when the title has none.
@@ -65,8 +85,18 @@ func Owners(ctx context.Context, runner ghrunner.Runner, login string) ([]string
 
 // Discover searches each owner for each ship-it label and returns the flow keys found.
 func Discover(ctx context.Context, runner ghrunner.Runner, owners []string) (Result, error) {
-	res := Result{Keys: []Key{}, Warnings: []string{}}
+	res := Result{
+		Keys:     []Key{},
+		Issues:   map[Key][]Issue{},
+		Warnings: []string{},
+	}
 	seen := make(map[Key]bool)
+	type issueKey struct {
+		key    Key
+		label  string
+		number int
+	}
+	seenIssues := make(map[issueKey]bool)
 	for _, owner := range owners {
 		for _, label := range labels {
 			out, err := runner.Run(ctx, "search", "issues", "--owner", owner, "--label", label,
@@ -93,6 +123,18 @@ func Discover(ctx context.Context, runner ghrunner.Runner, owners []string) (Res
 					seen[k] = true
 					res.Keys = append(res.Keys, k)
 				}
+				ik := issueKey{key: k, label: label, number: item.Number}
+				if !seenIssues[ik] {
+					seenIssues[ik] = true
+					res.Issues[k] = append(res.Issues[k], Issue{
+						Number:    item.Number,
+						Title:     item.Title,
+						URL:       item.URL,
+						State:     item.State,
+						UpdatedAt: item.UpdatedAt,
+						Label:     label,
+					})
+				}
 			}
 		}
 	}
@@ -102,6 +144,15 @@ func Discover(ctx context.Context, runner ghrunner.Runner, owners []string) (Res
 		}
 		return res.Keys[i].Slug < res.Keys[j].Slug
 	})
+	for k := range res.Issues {
+		issues := res.Issues[k]
+		sort.Slice(issues, func(i, j int) bool {
+			if issues[i].Label != issues[j].Label {
+				return issues[i].Label < issues[j].Label
+			}
+			return issues[i].Number < issues[j].Number
+		})
+	}
 	return res, nil
 }
 

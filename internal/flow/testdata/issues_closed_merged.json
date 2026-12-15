@@ -1,0 +1,32 @@
+[
+  {
+    "number": 5,
+    "title": "[flow-b] Map",
+    "url": "https://github.com/octocat/tools/issues/5",
+    "body": "Closed map.",
+    "labels": [{"name": "ship-it:map"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 6,
+    "title": "[flow-b] Spec",
+    "url": "https://github.com/octocat/tools/issues/6",
+    "body": "## Source\r\n- **Branch**: feat/flow-b\r\n\r\n## Problem\r\nDone.\r\n",
+    "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 7,
+    "title": "[flow-b] Ticket: finish",
+    "url": "https://github.com/octocat/tools/issues/7",
+    "body": "Done.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  }
+]

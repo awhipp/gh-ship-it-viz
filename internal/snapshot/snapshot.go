@@ -8,10 +8,62 @@ const StatePending = "pending"
 // StateReady is served once a poll has completed without error.
 const StateReady = "ready"
 
-// Flow is one flow key; it carries no stage or artifact data.
+// Artifact kinds used to group flow links in the snapshot and UI.
+const (
+	KindMap      = "map"
+	KindDecision = "decision"
+	KindSpec     = "spec"
+	KindTicket   = "ticket"
+	KindBug      = "bug"
+)
+
+// Blocker is one blocking issue attached to a ticket artifact.
+type Blocker struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	URL    string `json:"url"`
+	State  string `json:"state"`
+}
+
+// Artifact is one issue belonging to a flow, tagged with its artifact kind.
+type Artifact struct {
+	Number   int       `json:"number"`
+	Title    string    `json:"title"`
+	URL      string    `json:"url"`
+	State    string    `json:"state"`
+	Kind     string    `json:"kind"`
+	Labels   []string  `json:"labels"`
+	Blockers []Blocker `json:"blockers,omitempty"`
+	Frontier bool      `json:"frontier,omitempty"`
+}
+
+// TicketCounts tallies closed, open, and open validated tickets in a flow.
+type TicketCounts struct {
+	Closed        int `json:"closed"`
+	Open          int `json:"open"`
+	OpenValidated int `json:"openValidated"`
+}
+
+// PullRequest describes the selected branch pull request for a flow.
+type PullRequest struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	URL    string `json:"url"`
+	Stale  bool   `json:"stale"`
+}
+
+// Flow holds one discovered flow's metadata, artifacts, ticket counts, pull request, and read error.
 type Flow struct {
-	Repository string `json:"repository"`
-	Slug       string `json:"slug"`
+	Key             string        `json:"key"`
+	Repository      string        `json:"repository"`
+	Slug            string        `json:"slug"`
+	Stage           *string       `json:"stage"`
+	Branch          string        `json:"branch"`
+	Artifacts       []Artifact    `json:"artifacts"`
+	TicketCounts    *TicketCounts `json:"ticketCounts"`
+	PullRequest     *PullRequest  `json:"pullRequest"`
+	SpecStateReason string        `json:"specStateReason"`
+	ReadError       string        `json:"readError"`
 }
 
 // Snapshot is the document served at the snapshot endpoint.

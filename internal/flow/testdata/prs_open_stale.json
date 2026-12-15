@@ -1,0 +1,23 @@
+[
+  {
+    "number": 20,
+    "state": "CLOSED",
+    "url": "https://github.com/acme/api/pull/20",
+    "body": "Closed PR.",
+    "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "number": 15,
+    "state": "OPEN",
+    "url": "https://github.com/acme/api/pull/15",
+    "body": "Earlier open PR.\n<!-- ship-it-synced: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->",
+    "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "number": 18,
+    "state": "OPEN",
+    "url": "https://github.com/acme/api/pull/18",
+    "body": "Open PR with no sync marker.",
+    "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+]

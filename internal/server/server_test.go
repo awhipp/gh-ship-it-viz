@@ -65,6 +65,63 @@ func TestSnapshotPendingBeforeFirstPoll(t *testing.T) {
 	}
 }
 
+type staticSource struct {
+	snap snapshot.Snapshot
+}
+
+func (s staticSource) Snapshot() snapshot.Snapshot { return s.snap }
+
+func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
+	src := staticSource{snap: snapshot.Snapshot{
+		State:        snapshot.StateReady,
+		Owners:       []string{"acme"},
+		Repositories: []string{"acme/api"},
+		Warnings:     []string{},
+		Flows: []snapshot.Flow{
+			{
+				Key:        "acme/api/flow-a",
+				Repository: "acme/api",
+				Slug:       "flow-a",
+				Branch:     "feat/flow-a",
+				Artifacts: []snapshot.Artifact{
+					{Number: 1, Title: "[flow-a] Map", URL: "https://github.com/acme/api/issues/1", State: "OPEN", Kind: snapshot.KindMap, Labels: []string{"ship-it:map"}},
+				},
+				TicketCounts:    &snapshot.TicketCounts{Closed: 1, Open: 2, OpenValidated: 1},
+				PullRequest:     &snapshot.PullRequest{Number: 9, State: "OPEN", URL: "https://github.com/acme/api/pull/9", Stale: true},
+				SpecStateReason: "COMPLETED",
+				ReadError:       "",
+			},
+		},
+	}}
+
+	rec := httptest.NewRecorder()
+	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	flows, ok := raw["flows"].([]any)
+	if !ok || len(flows) != 1 {
+		t.Fatalf("flows = %v, want 1 flow", raw["flows"])
+	}
+	f, ok := flows[0].(map[string]any)
+	if !ok {
+		t.Fatalf("flow[0] type = %T, want object", flows[0])
+	}
+	for _, field := range []string{"key", "repository", "slug", "stage", "branch", "artifacts", "ticketCounts", "pullRequest", "specStateReason", "readError"} {
+		if _, exists := f[field]; !exists {
+			t.Errorf("flow JSON missing field %q", field)
+		}
+	}
+	if f["stage"] != nil {
+		t.Errorf("flow stage = %v, want null", f["stage"])
+	}
+}
+
 func TestBrowserCommand(t *testing.T) {
 	const url = "http://127.0.0.1:9/"
 	tests := []struct {
