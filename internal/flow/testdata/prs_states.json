@@ -1,0 +1,30 @@
+[
+  {
+    "number": 12,
+    "state": "CLOSED",
+    "url": "https://github.com/acme/api/pull/12",
+    "body": "Closed PR.\n<!-- ship-it-synced: 1111111111111111111111111111111111111111 -->",
+    "headRefOid": "1111111111111111111111111111111111111111"
+  },
+  {
+    "number": 14,
+    "state": "OPEN",
+    "url": "https://github.com/acme/api/pull/14",
+    "body": "Open PR.\n<!-- ship-it-synced: 2222222222222222222222222222222222222222 -->",
+    "headRefOid": "2222222222222222222222222222222222222222"
+  },
+  {
+    "number": 8,
+    "state": "MERGED",
+    "url": "https://github.com/acme/api/pull/8",
+    "body": "Earlier merged PR.\n<!-- ship-it-synced: 3333333333333333333333333333333333333333 -->",
+    "headRefOid": "3333333333333333333333333333333333333333"
+  },
+  {
+    "number": 11,
+    "state": "MERGED",
+    "url": "https://github.com/acme/api/pull/11",
+    "body": "Latest merged PR.\n<!-- ship-it-synced: 4444444444444444444444444444444444444444 -->",
+    "headRefOid": "4444444444444444444444444444444444444444"
+  }
+]

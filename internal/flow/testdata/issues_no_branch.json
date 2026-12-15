@@ -1,0 +1,12 @@
+[
+  {
+    "number": 20,
+    "title": "[flow-nobranch] Spec",
+    "url": "https://github.com/octocat/tools/issues/20",
+    "body": "## Source\n\n- **Map**: octocat/tools#19\n\n## Problem\n\n- **Branch**: feat/outside-source\n",
+    "labels": [{"name": "ship-it:spec"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  }
+]

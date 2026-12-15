@@ -1,0 +1,22 @@
+[
+  {
+    "number": 1,
+    "title": "[alpha] Map",
+    "url": "https://github.com/acme/app/issues/1",
+    "body": "Closed map.",
+    "labels": [{"name": "ship-it:map"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 2,
+    "title": "[alpha] Spec",
+    "url": "https://github.com/acme/app/issues/2",
+    "body": "## Problem\nDropped before creating a branch.\n",
+    "labels": [{"name": "ship-it:spec"}],
+    "state": "CLOSED",
+    "stateReason": "NOT_PLANNED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  }
+]

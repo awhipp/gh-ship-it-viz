@@ -1,0 +1,9 @@
+[
+  {
+    "number": 15,
+    "state": "OPEN",
+    "url": "https://github.com/acme/api/pull/15",
+    "body": "Open PR with outdated sync marker.\n<!-- ship-it-synced: 1111111111111111111111111111111111111111 -->",
+    "headRefOid": "2222222222222222222222222222222222222222"
+  }
+]

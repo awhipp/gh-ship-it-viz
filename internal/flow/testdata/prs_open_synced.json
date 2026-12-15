@@ -1,0 +1,9 @@
+[
+  {
+    "number": 16,
+    "state": "OPEN",
+    "url": "https://github.com/acme/api/pull/16",
+    "body": "Open PR synced.\n<!-- ship-it-synced: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->",
+    "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+]

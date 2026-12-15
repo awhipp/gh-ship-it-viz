@@ -1,0 +1,9 @@
+[
+  {
+    "number": 21,
+    "state": "OPEN",
+    "url": "https://github.com/acme/app/pull/21",
+    "body": "Open pull request.\n<!-- ship-it-synced: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -->",
+    "headRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+]

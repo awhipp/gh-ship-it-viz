@@ -1,0 +1,52 @@
+[
+  {
+    "number": 2,
+    "title": "[flow-sel] Old map",
+    "url": "https://github.com/acme/api/issues/2",
+    "body": "",
+    "labels": [{"name": "ship-it:map"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 10,
+    "title": "[flow-sel] Newer open map",
+    "url": "https://github.com/acme/api/issues/10",
+    "body": "",
+    "labels": [{"name": "ship-it:map"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 6,
+    "title": "[flow-sel] Lowest open map",
+    "url": "https://github.com/acme/api/issues/6",
+    "body": "",
+    "labels": [{"name": "ship-it:map"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 15,
+    "title": "[flow-sel] Later closed spec",
+    "url": "https://github.com/acme/api/issues/15",
+    "body": "## Source\n- **Branch**: feat/later\n",
+    "labels": [{"name": "ship-it:spec"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 9,
+    "title": "[flow-sel] Earlier closed spec",
+    "url": "https://github.com/acme/api/issues/9",
+    "body": "## Source\n- **Branch**: feat/earlier\n",
+    "labels": [{"name": "ship-it:spec"}],
+    "state": "CLOSED",
+    "stateReason": "NOT_PLANNED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  }
+]

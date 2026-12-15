@@ -1,0 +1,16 @@
+[
+  {
+    "number": 4,
+    "state": "CLOSED",
+    "url": "https://github.com/acme/api/pull/4",
+    "body": "First closed PR.",
+    "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "number": 9,
+    "state": "CLOSED",
+    "url": "https://github.com/acme/api/pull/9",
+    "body": "Second closed PR.\n<!-- ship-it-synced: cccccccccccccccccccccccccccccccccccccccc -->",
+    "headRefOid": "cccccccccccccccccccccccccccccccccccccccc"
+  }
+]

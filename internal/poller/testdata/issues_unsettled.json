@@ -1,0 +1,32 @@
+[
+  {
+    "number": 10,
+    "title": "[beta] Map",
+    "url": "https://github.com/acme/svc/issues/10",
+    "body": "Closed map.",
+    "labels": [{"name": "ship-it:map"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 11,
+    "title": "[beta] Spec",
+    "url": "https://github.com/acme/svc/issues/11",
+    "body": "## Source\n- **Branch**: feat/beta\n\n## Problem\nActive work.\n",
+    "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 12,
+    "title": "[beta] Ticket: build",
+    "url": "https://github.com/acme/svc/issues/12",
+    "body": "In progress.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  }
+]
