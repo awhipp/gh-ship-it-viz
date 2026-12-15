@@ -54,6 +54,13 @@ func (p *Poller) Snapshot() snapshot.Snapshot {
 	return p.snap
 }
 
+// SetDrift publishes the routing drift check result. Polls leave it unchanged.
+func (p *Poller) SetDrift(d snapshot.Drift) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.snap.Drift = d
+}
+
 // Run polls until ctx is done. A single goroutine runs every poll, so polls never overlap.
 func (p *Poller) Run(ctx context.Context) {
 	for ctx.Err() == nil {

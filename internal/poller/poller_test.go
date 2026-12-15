@@ -254,6 +254,19 @@ func TestPollPublishesSnapshot(t *testing.T) {
 	}
 }
 
+func TestPollKeepsDriftStatus(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	p := New(Config{Runner: &fakeRunner{}, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+	want := snapshot.Drift{Status: snapshot.DriftChanged, PinnedVersion: "v2.11.0", LatestVersion: "v2.12.0"}
+
+	p.SetDrift(want)
+	p.poll(context.Background())
+
+	if got := p.Snapshot().Drift; got != want {
+		t.Errorf("drift = %+v, want %+v", got, want)
+	}
+}
+
 func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
 	r := &fakeRunner{
 		useMapSpec:  true,

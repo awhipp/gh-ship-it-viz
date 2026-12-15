@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/awhipp/gh-ship-it-viz/internal/drift"
 	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 	"github.com/awhipp/gh-ship-it-viz/internal/poller"
 	"github.com/awhipp/gh-ship-it-viz/internal/server"
@@ -81,6 +82,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, runner gh
 
 	p := poller.New(poller.Config{Runner: runner, Login: login, Interval: cfg.interval})
 	go p.Run(ctx)
+	go func() { p.SetDrift(drift.Check(ctx, runner, drift.Pinned)) }()
 	srv := &http.Server{Handler: server.Handler(p)}
 	go func() {
 		<-ctx.Done()

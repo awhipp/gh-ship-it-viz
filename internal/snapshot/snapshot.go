@@ -11,6 +11,20 @@ const StateReady = "ready"
 // BannerRateLimit marks a banner raised by a GitHub rate-limit error; nextPollAt gives the retry time.
 const BannerRateLimit = "rate-limit"
 
+// Drift statuses reported by the routing drift check. An empty status means the check has not finished.
+const (
+	DriftCurrent     = "current"
+	DriftChanged     = "changed"
+	DriftUnavailable = "unavailable"
+)
+
+// Drift is the routing drift check result, comparing the pinned ship-it release with the latest one.
+type Drift struct {
+	Status        string `json:"status"`
+	PinnedVersion string `json:"pinnedVersion"`
+	LatestVersion string `json:"latestVersion,omitempty"`
+}
+
 // Artifact kinds used to group flow links in the snapshot and UI.
 const (
 	KindMap      = "map"
@@ -87,6 +101,7 @@ type Snapshot struct {
 	Warnings        []string   `json:"warnings"`
 	Banner          string     `json:"banner"`
 	BannerKind      string     `json:"bannerKind"`
+	Drift           Drift      `json:"drift"`
 	Flows           []Flow     `json:"flows"`
 }
 
