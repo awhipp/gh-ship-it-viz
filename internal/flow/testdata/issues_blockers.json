@@ -1,0 +1,93 @@
+[
+  {
+    "number": 1,
+    "title": "[flow-blk] Spec: blocker handling",
+    "url": "https://github.com/acme/api/issues/1",
+    "body": "## Source\n\n- **Map**: acme/api#0\n",
+    "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 14,
+    "title": "[flow-blk] Ticket: omitted blockedBy",
+    "url": "https://github.com/acme/api/issues/14",
+    "body": "No blockedBy field present.",
+    "labels": [{"name": "ship-it:ticket"}],
+    "state": "OPEN",
+    "stateReason": ""
+  },
+  {
+    "number": 12,
+    "title": "[flow-blk] Ticket: ready after closed blockers",
+    "url": "https://github.com/acme/api/issues/12",
+    "body": "Blocked only by closed issues.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {
+      "nodes": [
+        {
+          "number": 10,
+          "title": "[flow-blk] Ticket: base",
+          "url": "https://github.com/acme/api/issues/10",
+          "state": "CLOSED"
+        },
+        {
+          "number": 5,
+          "title": "Publish shared schema",
+          "url": "https://github.com/otherorg/shared/issues/5",
+          "state": "CLOSED"
+        }
+      ],
+      "totalCount": 2
+    }
+  },
+  {
+    "number": 11,
+    "title": "[flow-blk] Ticket: waiting on open cross-repo blocker",
+    "url": "https://github.com/acme/api/issues/11",
+    "body": "Blocked by one closed issue and one open cross-repo issue.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {
+      "nodes": [
+        {
+          "number": 10,
+          "title": "[flow-blk] Ticket: base",
+          "url": "https://github.com/acme/api/issues/10",
+          "state": "CLOSED"
+        },
+        {
+          "number": 42,
+          "title": "Shared auth middleware",
+          "url": "https://github.com/otherorg/shared/issues/42",
+          "state": "OPEN"
+        }
+      ],
+      "totalCount": 2
+    }
+  },
+  {
+    "number": 13,
+    "title": "[flow-blk] Ticket: unblocked later ticket",
+    "url": "https://github.com/acme/api/issues/13",
+    "body": "No blockers.",
+    "labels": [{"name": "ship-it:ticket"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 10,
+    "title": "[flow-blk] Ticket: base",
+    "url": "https://github.com/acme/api/issues/10",
+    "body": "Already completed.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  }
+]

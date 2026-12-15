@@ -85,6 +85,13 @@ func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
 				Branch:     "feat/flow-a",
 				Artifacts: []snapshot.Artifact{
 					{Number: 1, Title: "[flow-a] Map", URL: "https://github.com/acme/api/issues/1", State: "OPEN", Kind: snapshot.KindMap, Labels: []string{"ship-it:map"}},
+					{
+						Number: 8, Title: "[flow-a] Ticket: endpoint", URL: "https://github.com/acme/api/issues/8", State: "OPEN", Kind: snapshot.KindTicket, Labels: []string{"ship-it:ticket"},
+						Blockers: []snapshot.Blocker{
+							{Number: 5, Title: "Shared schema", URL: "https://github.com/otherorg/shared/issues/5", State: "CLOSED"},
+						},
+						Frontier: true,
+					},
 				},
 				TicketCounts:    &snapshot.TicketCounts{Closed: 1, Open: 2, OpenValidated: 1},
 				PullRequest:     &snapshot.PullRequest{Number: 9, State: "OPEN", URL: "https://github.com/acme/api/pull/9", Stale: true},
@@ -119,6 +126,33 @@ func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
 	}
 	if f["stage"] != nil {
 		t.Errorf("flow stage = %v, want null", f["stage"])
+	}
+	artifacts, ok := f["artifacts"].([]any)
+	if !ok || len(artifacts) != 2 {
+		t.Fatalf("artifacts = %v, want 2", f["artifacts"])
+	}
+	ticket, ok := artifacts[1].(map[string]any)
+	if !ok {
+		t.Fatalf("artifacts[1] type = %T, want object", artifacts[1])
+	}
+	if ticket["frontier"] != true {
+		t.Errorf("ticket frontier = %v, want true", ticket["frontier"])
+	}
+	blockers, ok := ticket["blockers"].([]any)
+	if !ok || len(blockers) != 1 {
+		t.Fatalf("ticket blockers = %v, want 1 blocker", ticket["blockers"])
+	}
+	blk, ok := blockers[0].(map[string]any)
+	if !ok {
+		t.Fatalf("blocker[0] type = %T, want object", blockers[0])
+	}
+	for _, field := range []string{"number", "title", "url", "state"} {
+		if _, exists := blk[field]; !exists {
+			t.Errorf("blocker JSON missing field %q", field)
+		}
+	}
+	if blk["url"] != "https://github.com/otherorg/shared/issues/5" {
+		t.Errorf("blocker url = %v, want cross-repo URL", blk["url"])
 	}
 }
 

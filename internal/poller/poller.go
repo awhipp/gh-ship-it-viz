@@ -126,19 +126,19 @@ func (p *Poller) poll(ctx context.Context) {
 func flowToSnapshot(k discovery.Key, res flow.Result) snapshot.Flow {
 	artifacts := []snapshot.Artifact{}
 	if res.Map != nil {
-		artifacts = append(artifacts, issueToArtifact(*res.Map, snapshot.KindMap, false))
+		artifacts = append(artifacts, issueToArtifact(*res.Map, snapshot.KindMap))
 	}
 	for _, d := range res.DecisionTickets {
-		artifacts = append(artifacts, issueToArtifact(d, snapshot.KindDecision, false))
+		artifacts = append(artifacts, issueToArtifact(d, snapshot.KindDecision))
 	}
 	if res.Spec != nil {
-		artifacts = append(artifacts, issueToArtifact(*res.Spec, snapshot.KindSpec, false))
+		artifacts = append(artifacts, issueToArtifact(*res.Spec, snapshot.KindSpec))
 	}
 	for _, t := range res.Tickets {
-		artifacts = append(artifacts, issueToArtifact(t, snapshot.KindTicket, true))
+		artifacts = append(artifacts, issueToArtifact(t, snapshot.KindTicket))
 	}
 	for _, b := range res.Bugs {
-		artifacts = append(artifacts, issueToArtifact(b, snapshot.KindBug, false))
+		artifacts = append(artifacts, issueToArtifact(b, snapshot.KindBug))
 	}
 
 	counts := &snapshot.TicketCounts{
@@ -168,7 +168,7 @@ func flowToSnapshot(k discovery.Key, res flow.Result) snapshot.Flow {
 	}
 }
 
-func issueToArtifact(iss flow.Issue, kind string, includeBlockers bool) snapshot.Artifact {
+func issueToArtifact(iss flow.Issue, kind string) snapshot.Artifact {
 	labels := append([]string{}, iss.Labels...)
 	a := snapshot.Artifact{
 		Number: iss.Number,
@@ -178,15 +178,18 @@ func issueToArtifact(iss flow.Issue, kind string, includeBlockers bool) snapshot
 		Kind:   kind,
 		Labels: labels,
 	}
-	if includeBlockers && len(iss.Blockers) > 0 {
-		a.Blockers = make([]snapshot.Blocker, 0, len(iss.Blockers))
-		for _, b := range iss.Blockers {
-			a.Blockers = append(a.Blockers, snapshot.Blocker{
-				Number: b.Number,
-				Title:  b.Title,
-				URL:    b.URL,
-				State:  b.State,
-			})
+	if kind == snapshot.KindTicket {
+		a.Frontier = iss.Frontier
+		if len(iss.Blockers) > 0 {
+			a.Blockers = make([]snapshot.Blocker, 0, len(iss.Blockers))
+			for _, b := range iss.Blockers {
+				a.Blockers = append(a.Blockers, snapshot.Blocker{
+					Number: b.Number,
+					Title:  b.Title,
+					URL:    b.URL,
+					State:  b.State,
+				})
+			}
 		}
 	}
 	return a

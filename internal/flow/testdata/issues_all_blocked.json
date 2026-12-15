@@ -1,0 +1,52 @@
+[
+  {
+    "number": 20,
+    "title": "[flow-stuck] Ticket: completed prerequisite",
+    "url": "https://github.com/acme/api/issues/20",
+    "body": "Done.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 21,
+    "title": "[flow-stuck] Ticket: blocked locally",
+    "url": "https://github.com/acme/api/issues/21",
+    "body": "Waiting on non-ticket issue.",
+    "labels": [{"name": "ship-it:ticket"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {
+      "nodes": [
+        {
+          "number": 99,
+          "title": "Upgrade runtime dependency",
+          "url": "https://github.com/acme/api/issues/99",
+          "state": "OPEN"
+        }
+      ],
+      "totalCount": 1
+    }
+  },
+  {
+    "number": 22,
+    "title": "[flow-stuck] Ticket: blocked externally",
+    "url": "https://github.com/acme/api/issues/22",
+    "body": "Waiting on upstream repo.",
+    "labels": [{"name": "ship-it:ticket"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {
+      "nodes": [
+        {
+          "number": 7,
+          "title": "Export client hook",
+          "url": "https://github.com/upstream/lib/issues/7",
+          "state": "OPEN"
+        }
+      ],
+      "totalCount": 1
+    }
+  }
+]

@@ -1,0 +1,42 @@
+[
+  {
+    "number": 30,
+    "title": "[flow-open] Ticket: finished",
+    "url": "https://github.com/acme/api/issues/30",
+    "body": "Closed.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "CLOSED",
+    "stateReason": "COMPLETED",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 31,
+    "title": "[flow-open] Ticket: unblocked first open",
+    "url": "https://github.com/acme/api/issues/31",
+    "body": "Ready immediately.",
+    "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {"nodes": [], "totalCount": 0}
+  },
+  {
+    "number": 32,
+    "title": "[flow-open] Ticket: closed blocker later",
+    "url": "https://github.com/acme/api/issues/32",
+    "body": "Also unblocked, higher number.",
+    "labels": [{"name": "ship-it:ticket"}],
+    "state": "OPEN",
+    "stateReason": "",
+    "blockedBy": {
+      "nodes": [
+        {
+          "number": 30,
+          "title": "[flow-open] Ticket: finished",
+          "url": "https://github.com/acme/api/issues/30",
+          "state": "CLOSED"
+        }
+      ],
+      "totalCount": 1
+    }
+  }
+]

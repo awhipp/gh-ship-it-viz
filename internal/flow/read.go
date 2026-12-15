@@ -21,14 +21,6 @@ const (
 	labelValidated = "ship-it:validated"
 )
 
-// Blocker is one blocking issue node returned in blockedBy.
-type Blocker struct {
-	Number int
-	Title  string
-	URL    string
-	State  string
-}
-
 // Issue is one parsed GitHub issue belonging to a flow.
 type Issue struct {
 	Number      int
@@ -39,6 +31,7 @@ type Issue struct {
 	StateReason string
 	Labels      []string
 	Blockers    []Blocker
+	Frontier    bool
 }
 
 // PullRequest is the selected pull request for a flow's branch.
@@ -78,27 +71,15 @@ type rawLabel struct {
 	Name string `json:"name"`
 }
 
-type rawBlocker struct {
-	Number int    `json:"number"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
-	State  string `json:"state"`
-}
-
-type rawBlockedBy struct {
-	Nodes      []rawBlocker `json:"nodes"`
-	TotalCount int          `json:"totalCount"`
-}
-
 type rawIssue struct {
-	Number      int          `json:"number"`
-	Title       string       `json:"title"`
-	URL         string       `json:"url"`
-	Body        string       `json:"body"`
-	Labels      []rawLabel   `json:"labels"`
-	State       string       `json:"state"`
-	StateReason string       `json:"stateReason"`
-	BlockedBy   rawBlockedBy `json:"blockedBy"`
+	Number      int             `json:"number"`
+	Title       string          `json:"title"`
+	URL         string          `json:"url"`
+	Body        string          `json:"body"`
+	Labels      []rawLabel      `json:"labels"`
+	State       string          `json:"state"`
+	StateReason string          `json:"stateReason"`
+	BlockedBy   json.RawMessage `json:"blockedBy"`
 }
 
 type rawPR struct {
@@ -146,7 +127,10 @@ func Read(ctx context.Context, runner ghrunner.Runner, repo, slug string) (Resul
 		if !HasSlugPrefix(ri.Title, slug) {
 			continue
 		}
-		iss := toIssue(ri)
+		iss, err := toIssue(ri)
+		if err != nil {
+			return Result{}, fmt.Errorf("gh issue list: issue %d blockedBy: %w", ri.Number, err)
+		}
 		if hasLabel(iss.Labels, labelMap) {
 			maps = append(maps, iss)
 		}
@@ -166,6 +150,7 @@ func Read(ctx context.Context, runner ghrunner.Runner, repo, slug string) (Resul
 
 	sortByNumber(res.DecisionTickets)
 	sortByNumber(res.Tickets)
+	MarkFrontier(res.Tickets)
 	sortByNumber(res.Bugs)
 	res.Map = selectPrimary(maps)
 	res.Spec = selectPrimary(specs)
@@ -207,19 +192,14 @@ func Read(ctx context.Context, runner ghrunner.Runner, repo, slug string) (Resul
 	return res, nil
 }
 
-func toIssue(ri rawIssue) Issue {
+func toIssue(ri rawIssue) (Issue, error) {
 	labels := make([]string, 0, len(ri.Labels))
 	for _, l := range ri.Labels {
 		labels = append(labels, l.Name)
 	}
-	blockers := make([]Blocker, 0, len(ri.BlockedBy.Nodes))
-	for _, b := range ri.BlockedBy.Nodes {
-		blockers = append(blockers, Blocker{
-			Number: b.Number,
-			Title:  b.Title,
-			URL:    b.URL,
-			State:  b.State,
-		})
+	blockers, err := ParseBlockedBy(ri.BlockedBy)
+	if err != nil {
+		return Issue{}, err
 	}
 	return Issue{
 		Number:      ri.Number,
@@ -230,7 +210,7 @@ func toIssue(ri rawIssue) Issue {
 		StateReason: ri.StateReason,
 		Labels:      labels,
 		Blockers:    blockers,
-	}
+	}, nil
 }
 
 func hasLabel(labels []string, want string) bool {

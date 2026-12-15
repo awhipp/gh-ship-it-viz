@@ -186,7 +186,33 @@ func TestPollPublishesSnapshot(t *testing.T) {
 		t.Errorf("flow 0 artifact kind counts = %v, want %v", kindCounts, wantKinds)
 	}
 
+	frontierTickets := []int{}
+	for _, a := range fa.Artifacts {
+		if a.Frontier {
+			if a.Kind != snapshot.KindTicket {
+				t.Errorf("non-ticket artifact %+v carries Frontier = true", a)
+			}
+			frontierTickets = append(frontierTickets, a.Number)
+		}
+		if a.Kind == snapshot.KindTicket && a.Number == 8 {
+			wantBlockers := []snapshot.Blocker{
+				{Number: 7, Title: "[flow-a] Ticket: setup", URL: "https://github.com/acme/api/issues/7", State: "CLOSED"},
+			}
+			if !reflect.DeepEqual(a.Blockers, wantBlockers) {
+				t.Errorf("ticket 8 blockers = %+v, want %+v", a.Blockers, wantBlockers)
+			}
+		}
+	}
+	if want := []int{8}; !reflect.DeepEqual(frontierTickets, want) {
+		t.Errorf("flow 0 frontier tickets = %v, want %v", frontierTickets, want)
+	}
+
 	fb := got.Flows[1]
+	for _, a := range fb.Artifacts {
+		if a.Frontier {
+			t.Errorf("closed flow 1 artifact %+v carries Frontier = true", a)
+		}
+	}
 	if fb.Key != "octocat/tools/flow-b" || fb.SpecStateReason != "COMPLETED" {
 		t.Errorf("flow 1 = (%q, specStateReason=%q), want octocat/tools/flow-b COMPLETED", fb.Key, fb.SpecStateReason)
 	}
