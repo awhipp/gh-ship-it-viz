@@ -61,6 +61,20 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
   var stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Merged/Closed", "Unknown"];
   var repoRefreshMs = 60000;
   var pendingRetryMs = 5000;
+  var timer = null;
+  var stopped = false;
+  // Schedules the next refresh only while the page is open, so no request follows pagehide.
+  function later(fn, ms) {
+    if (!stopped) timer = setTimeout(fn, ms);
+  }
+  window.addEventListener("pagehide", function () {
+    stopped = true;
+    clearTimeout(timer);
+  });
+  // A page restored from the back-forward cache has no live timers, so reload it to resume refreshing.
+  window.addEventListener("pageshow", function (e) {
+    if (e.persisted) location.reload();
+  });
   var repoMatch = /^\/repos\/([^/]+\/[^/]+)$/.exec(location.pathname);
   var slugMatch = /^\/repos\/([^/]+\/[^/]+)\/flows\/([^/]+)$/.exec(location.pathname);
   var loading = document.getElementById("loading");
@@ -169,7 +183,7 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
       .then(function (r) { return r.json(); })
       .then(render)
       .catch(function (err) { notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice")); })
-      .then(function () { setTimeout(refresh, refreshMs); });
+      .then(function () { later(refresh, refreshMs); });
   }
 
   function stageCard(repo, f) {
@@ -343,12 +357,12 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
         }
         return r.json().then(function (d) {
           renderRepoView(repo, d);
-          setTimeout(function () { refreshRepo(repo); }, d.state === "ready" ? repoRefreshMs : pendingRetryMs);
+          later(function () { refreshRepo(repo); }, d.state === "ready" ? repoRefreshMs : pendingRetryMs);
         });
       })
       .catch(function (err) {
         notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice"));
-        setTimeout(function () { refreshRepo(repo); }, repoRefreshMs);
+        later(function () { refreshRepo(repo); }, repoRefreshMs);
       });
   }
 
@@ -361,12 +375,12 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
         }
         return r.json().then(function (d) {
           renderFlowView(repo, slug, d);
-          setTimeout(function () { refreshFlow(repo, slug); }, d.state === "ready" ? repoRefreshMs : pendingRetryMs);
+          later(function () { refreshFlow(repo, slug); }, d.state === "ready" ? repoRefreshMs : pendingRetryMs);
         });
       })
       .catch(function (err) {
         notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice"));
-        setTimeout(function () { refreshFlow(repo, slug); }, repoRefreshMs);
+        later(function () { refreshFlow(repo, slug); }, repoRefreshMs);
       });
   }
 
