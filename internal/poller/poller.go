@@ -149,12 +149,14 @@ func (p *Poller) poll(ctx context.Context) bool {
 		p.snap.PollCompletedAt = &completed
 		p.snap.Banner = err.Error()
 		p.snap.BannerKind = bannerKind(err)
-		if !isRateLimit(err) {
+		if isRateLimit(err) {
+			p.closeGateLocked()
+		} else {
 			p.rateLimitStreak = 0
 		}
 		p.mu.Unlock()
 		if isRateLimit(err) {
-			p.trip(ctx, err)
+			p.nextAfterRateLimit(ctx)
 		}
 		return isRateLimit(err)
 	}
@@ -247,7 +249,11 @@ func (p *Poller) read(ctx context.Context, k discovery.Key, issues []discovery.I
 	case err == nil:
 		p.cache.put(k, issues, flowToSnapshot(k, res), res.Warnings, now)
 		p.publishFlowLocked(k)
-	case !isRateLimit(err) && ctx.Err() == nil:
+	case isRateLimit(err):
+		p.snap.Banner = err.Error()
+		p.snap.BannerKind = snapshot.BannerRateLimit
+		p.closeGateLocked()
+	case ctx.Err() == nil:
 		p.cache.recordError(k, issues, err, now)
 		p.publishFlowLocked(k)
 	}
@@ -257,7 +263,7 @@ func (p *Poller) read(ctx context.Context, k discovery.Key, issues []discovery.I
 	close(r.done)
 
 	if isRateLimit(err) {
-		p.trip(ctx, err)
+		p.nextAfterRateLimit(ctx)
 	}
 	return err
 }
@@ -283,17 +289,6 @@ func (p *Poller) publishFlowLocked(k discovery.Key) {
 		flows = append(flows, f)
 	}
 	p.snap.Flows = flows
-}
-
-// trip closes the shared rate-limit gate after a rate-limit error and raises the rate-limit banner.
-func (p *Poller) trip(ctx context.Context, err error) {
-	next := p.nextAfterRateLimit(ctx)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.retryAt = next
-	p.snap.Banner = err.Error()
-	p.snap.BannerKind = snapshot.BannerRateLimit
-	p.snap.NextPollAt = &next
 }
 
 // gateClosed reports whether the shared rate-limit gate is closed.

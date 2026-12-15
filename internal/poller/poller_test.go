@@ -530,10 +530,13 @@ func TestPollStopsNewReadsAfterRateLimit(t *testing.T) {
 	}
 }
 
-// rateLimitEveryReadRunner serves nine flows and fails every flow read with a rate-limit error.
+// rateLimitEveryReadRunner serves nine flows. The read for f1 fails with a rate-limit error once the
+// pool is full. The other reads block at their issue call until the test releases them.
 type rateLimitEveryReadRunner struct {
-	mu       sync.Mutex
-	searches []string
+	mu         sync.Mutex
+	searches   []string
+	allStarted chan struct{}
+	release    chan struct{}
 }
 
 func (r *rateLimitEveryReadRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
@@ -550,26 +553,43 @@ func (r *rateLimitEveryReadRunner) Run(_ context.Context, args ...string) (ghrun
 		}
 		return ghrunner.Result{Stdout: body}, nil
 	case "issue":
+		search := argValue(args, "--search")
 		r.mu.Lock()
-		r.searches = append(r.searches, argValue(args, "--search"))
+		r.searches = append(r.searches, search)
+		n := len(r.searches)
 		r.mu.Unlock()
-		return ghrunner.Result{Stderr: []byte("API rate limit exceeded"), ExitCode: 1}, nil
+		if n == maxConcurrentReads {
+			close(r.allStarted)
+		}
+		if strings.HasPrefix(search, "[f1] ") {
+			<-r.allStarted
+			return ghrunner.Result{Stderr: []byte("API rate limit exceeded"), ExitCode: 1}, nil
+		}
+		<-r.release
+		return ghrunner.Result{Stdout: []byte("[]")}, nil
 	}
 	return ghrunner.Result{}, errors.New("unexpected gh command")
 }
 
 func TestPollStartsNoReadAfterRateLimit(t *testing.T) {
-	r := &rateLimitEveryReadRunner{}
+	r := &rateLimitEveryReadRunner{allStarted: make(chan struct{}), release: make(chan struct{})}
 	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
 
-	if !p.poll(context.Background()) {
+	polled := make(chan bool, 1)
+	go func() { polled <- p.poll(context.Background()) }()
+	<-r.allStarted
+	for !p.gateClosed() {
+		time.Sleep(time.Millisecond)
+	}
+	close(r.release)
+	if !<-polled {
 		t.Fatal("poll() = false, want a rate-limited poll")
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if n := len(r.searches); n < 1 || n > maxConcurrentReads {
-		t.Errorf("flow reads = %d, want between 1 and the pool size %d", n, maxConcurrentReads)
+	if n := len(r.searches); n != maxConcurrentReads {
+		t.Errorf("flow reads = %d, want exactly the pool size %d", n, maxConcurrentReads)
 	}
 	for _, s := range r.searches {
 		if strings.HasPrefix(s, "[f9] ") {

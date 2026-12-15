@@ -24,6 +24,9 @@ type readLogRunner struct {
 	holdSlug string
 	started  chan struct{}
 	gate     chan struct{}
+	// statusHold, when set, holds the next rate_limit status call until it is closed.
+	statusHold    chan struct{}
+	statusStarted chan struct{}
 }
 
 func newReadLogRunner(r *fakeRunner) *readLogRunner {
@@ -33,7 +36,15 @@ func newReadLogRunner(r *fakeRunner) *readLogRunner {
 func (r *readLogRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
 	r.mu.Lock()
 	r.calls++
+	var hold chan struct{}
+	if r.statusHold != nil && args[0] == "api" && args[1] == "rate_limit" {
+		hold, r.statusHold = r.statusHold, nil
+	}
 	r.mu.Unlock()
+	if hold != nil {
+		r.statusStarted <- struct{}{}
+		<-hold
+	}
 	if args[0] == "issue" {
 		search := argValue(args, "--search")
 		slug := search[1:strings.Index(search, "]")]
@@ -229,6 +240,33 @@ func TestRepoRateLimitClosesSharedGateUntilRetry(t *testing.T) {
 	if p.Snapshot().BannerKind != snapshot.BannerRateLimit {
 		t.Errorf("banner cleared before retry time")
 	}
+}
+
+func TestRateLimitStatusCallStartsNoRead(t *testing.T) {
+	p, rl, clk, fr := newRepoFixture(t)
+	fr.rateLimitJSON = fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d}}}`, t0.Add(10*time.Minute).Unix())
+	clk.now = clk.now.Add(61 * time.Second)
+	fr.flowErrRepo, fr.flowErrSlug = "acme/api", "flow-a"
+	fr.flowErr = errors.New("gh issue list: API rate limit exceeded")
+	hold := make(chan struct{})
+	rl.statusHold = hold
+	rl.statusStarted = make(chan struct{}, 1)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.RefreshRepo(context.Background(), "acme/api")
+	}()
+	<-rl.statusStarted
+	before := rl.allCalls()
+
+	p.RefreshRepo(context.Background(), "acme/api")
+	p.poll(context.Background())
+	if n := rl.allCalls() - before; n != 0 {
+		t.Errorf("gh calls started while the rate_limit status call ran = %d, want 0", n)
+	}
+	close(hold)
+	<-done
 }
 
 func TestReadCycleAfterRetryClearsRateLimitBannerOnly(t *testing.T) {
