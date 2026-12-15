@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"strings"
 	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
@@ -97,7 +98,7 @@ func (c *Counts) add(f Flow) {
 	}
 	c.OpenTickets += f.TicketCounts.Open
 	for _, a := range f.Artifacts {
-		if a.Kind == KindTicket && a.State == "OPEN" && hasOpenBlocker(a) {
+		if a.Kind == KindTicket && strings.EqualFold(a.State, "OPEN") && hasOpenBlocker(a) {
 			c.BlockedTickets++
 		}
 	}
@@ -105,7 +106,7 @@ func (c *Counts) add(f Flow) {
 
 func hasOpenBlocker(a Artifact) bool {
 	for _, b := range a.Blockers {
-		if b.State == "OPEN" {
+		if strings.EqualFold(b.State, "OPEN") {
 			return true
 		}
 	}

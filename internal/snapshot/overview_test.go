@@ -99,3 +99,20 @@ func TestBuildOverviewPendingHasNoNilCollections(t *testing.T) {
 		t.Errorf("flowsByStage is nil, want an empty map")
 	}
 }
+
+func TestBuildOverviewComparesStatesCaseInsensitively(t *testing.T) {
+	o := BuildOverview(Snapshot{
+		State: StateReady,
+		Flows: []Flow{{
+			Repository: "acme/api", Slug: "a", Stage: strPtr(stage.Plan),
+			TicketCounts: &TicketCounts{Open: 1},
+			Artifacts: []Artifact{
+				{Kind: KindTicket, State: "open", Blockers: []Blocker{{State: "open"}}},
+			},
+		}},
+	})
+
+	if o.Totals.BlockedTickets != 1 {
+		t.Errorf("blocked tickets = %d, want 1 for lowercase open states", o.Totals.BlockedTickets)
+	}
+}

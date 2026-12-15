@@ -29,7 +29,7 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 <footer id="footer"></footer>
 <script>
 (function () {
-  var refreshMs = 5000;
+  var refreshMs = 60000;
   var stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Unknown"];
   var loading = document.getElementById("loading");
   var notices = document.getElementById("notices");
@@ -77,6 +77,7 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
   }
 
   function render(o) {
+    if (o.intervalSeconds > 0) refreshMs = o.intervalSeconds * 1000;
     var ready = o.state === "ready";
     loading.hidden = ready;
 
@@ -126,11 +127,11 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     fetch("/api/overview", { cache: "no-store" })
       .then(function (r) { return r.json(); })
       .then(render)
-      .catch(function (err) { notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice")); });
+      .catch(function (err) { notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice")); })
+      .then(function () { setTimeout(refresh, refreshMs); });
   }
 
   refresh();
-  setInterval(refresh, refreshMs);
 })();
 </script>
 </body>
