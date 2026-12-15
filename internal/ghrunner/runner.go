@@ -67,6 +67,7 @@ func allowed(args []string) bool {
 }
 
 // apiReadOnly rejects method flags other than GET and field flags, which make gh send a POST.
+// Prefix matches also cover the attached (-ftitle=x) and equals (--field=x) forms.
 func apiReadOnly(args []string) bool {
 	for i, a := range args {
 		switch {
@@ -74,7 +75,9 @@ func apiReadOnly(args []string) bool {
 			continue
 		case strings.HasPrefix(a, "-X"), strings.HasPrefix(a, "--method"):
 			return false
-		case a == "-f", a == "-F", a == "--field", a == "--raw-field", a == "--input":
+		case strings.HasPrefix(a, "-f"), strings.HasPrefix(a, "-F"),
+			strings.HasPrefix(a, "--field"), strings.HasPrefix(a, "--raw-field"),
+			strings.HasPrefix(a, "--input"):
 			return false
 		}
 	}
