@@ -18,9 +18,17 @@ body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1f2328; line-
 .empty { color: #59636e; }
 .meta { color: #59636e; font-size: .85rem; }
 footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
+.crumbs { margin-bottom: .6rem; color: #59636e; }
+.crumbs a { color: #0969da; text-decoration: none; }
+.stage-group h2 { font-size: 1.05rem; margin: 1rem 0 .3rem; }
+.card { display: block; border: 1px solid #d0d7de; border-radius: 6px; padding: .5rem .7rem; margin: .4rem 0; color: #1f2328; text-decoration: none; }
+.card:hover { border-color: #0969da; }
+.card-title { color: #0969da; font-weight: 600; }
+.badge { display: inline-block; font-size: .8rem; border: 1px solid #d0d7de; border-radius: 10px; padding: 0 .4rem; margin-right: .3rem; }
 </style>
 </head>
 <body>
+<nav id="crumbs" class="crumbs"></nav>
 <p id="loading">Loading...</p>
 <div id="notices"></div>
 <p id="times" class="meta"></p>
@@ -30,13 +38,17 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 <script>
 (function () {
   var refreshMs = 60000;
-  var stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Unknown"];
+  var stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Merged/Closed", "Unknown"];
+  var repoRefreshMs = 60000;
+  var pendingRetryMs = 5000;
+  var repoMatch = /^\/repos\/([^/]+\/[^/]+)$/.exec(location.pathname);
   var loading = document.getElementById("loading");
   var notices = document.getElementById("notices");
   var times = document.getElementById("times");
   var totals = document.getElementById("totals");
   var repos = document.getElementById("repos");
   var footer = document.getElementById("footer");
+  var crumbs = document.getElementById("crumbs");
 
   function el(tag, text, cls) {
     var n = document.createElement(tag);
@@ -76,10 +88,8 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     return row;
   }
 
-  function render(o) {
-    if (o.intervalSeconds > 0) refreshMs = o.intervalSeconds * 1000;
-    var ready = o.state === "ready";
-    loading.hidden = ready;
+  function renderHeader(o) {
+    loading.hidden = o.state === "ready";
 
     notices.replaceChildren();
     if (o.bannerKind === "rate-limit") {
@@ -100,6 +110,12 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 
     var owners = (o.owners || []).join(", ") || "none yet";
     footer.textContent = "Owners searched: " + owners + ". Organizations enforcing SAML SSO need SSO authorization for the gh token, or their flows may be missing.";
+  }
+
+  function render(o) {
+    if (o.intervalSeconds > 0) refreshMs = o.intervalSeconds * 1000;
+    renderHeader(o);
+    var ready = o.state === "ready";
 
     totals.replaceChildren();
     repos.replaceChildren();
@@ -131,7 +147,83 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
       .then(function () { setTimeout(refresh, refreshMs); });
   }
 
-  refresh();
+  function stageCard(repo, f) {
+    var link = el("a", null, "card");
+    link.href = "/repos/" + repo + "/flows/" + f.slug;
+    link.append(el("div", f.slug, "card-title"), el("div", f.stage || "Unknown", "meta"));
+    f.badges.forEach(function (b) { link.append(el("span", b.text, "badge")); });
+    var t = f.ticketCounts;
+    link.append(el("div", t ? "Tickets " + t.closed + " closed of " + (t.open + t.closed) : "No ticket data", "meta"));
+    if (f.blockedTickets > 0) link.append(el("div", "Blocked tickets: " + f.blockedTickets, "meta"));
+    if (f.openPullRequest) link.append(el("div", "Pull request open", "meta"));
+    if (f.readError) link.append(el("div", f.readError, "notice"));
+    return link;
+  }
+
+  function setCrumbs(repo) {
+    var home = el("a", "Overview");
+    home.href = "/";
+    crumbs.replaceChildren(home, " / ", el("span", repo));
+  }
+
+  function renderRepoView(repo, d) {
+    renderHeader(d);
+    setCrumbs(repo);
+    totals.replaceChildren();
+    repos.replaceChildren();
+    if (d.state !== "ready") return;
+
+    var t = d.totals;
+    var counters = el("div", null, "counters");
+    counters.append(
+      counter("open tickets", t.openTickets),
+      counter("closed tickets", t.closedTickets),
+      counter("blocked tickets", t.blockedTickets),
+      counter("open pull requests", t.openPullRequests)
+    );
+    totals.append(counters, el("div", "Flows by stage: " + stageText(t.flowsByStage), "stages"));
+    d.groups.forEach(function (g) {
+      var section = el("section", null, "stage-group");
+      section.append(el("h2", g.stage + " (" + g.flows.length + ")"));
+      g.flows.forEach(function (f) { section.append(stageCard(repo, f)); });
+      repos.append(section);
+    });
+  }
+
+  function renderNotFound(repo) {
+    setCrumbs(repo);
+    loading.hidden = true;
+    notices.replaceChildren();
+    times.textContent = "";
+    totals.replaceChildren();
+    var home = el("a", "Back to overview");
+    home.href = "/";
+    repos.replaceChildren(el("p", "Repository not found: " + repo + ".", "empty"), home);
+  }
+
+  function refreshRepo(repo) {
+    fetch("/api/repos/" + repo, { cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 404) {
+          renderNotFound(repo);
+          return;
+        }
+        return r.json().then(function (d) {
+          renderRepoView(repo, d);
+          setTimeout(function () { refreshRepo(repo); }, d.state === "ready" ? repoRefreshMs : pendingRetryMs);
+        });
+      })
+      .catch(function (err) {
+        notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice"));
+        setTimeout(function () { refreshRepo(repo); }, repoRefreshMs);
+      });
+  }
+
+  if (repoMatch) {
+    refreshRepo(repoMatch[1]);
+  } else {
+    refresh();
+  }
 })();
 </script>
 </body>

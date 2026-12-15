@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -17,16 +18,35 @@ func Listen() (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
-// Handler serves the embedded page at / and the overview at /api/overview.
-func Handler(src snapshot.Source) http.Handler {
+// Source supplies the snapshot and refreshes one repository's flows when a request for it arrives.
+type Source interface {
+	snapshot.Source
+	RefreshRepo(ctx context.Context, repo string) bool
+}
+
+// Handler serves the embedded page at each level, and the overview and repo data endpoints.
+func Handler(src Source) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+	page := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(web.Page)
-	})
+	}
+	mux.HandleFunc("GET /{$}", page)
+	mux.HandleFunc("GET /repos/{owner}/{repo}", page)
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(snapshot.BuildOverview(src.Snapshot()))
+	})
+	mux.HandleFunc("GET /api/repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+		known := src.RefreshRepo(r.Context(), repo)
+		s := src.Snapshot()
+		if s.State == snapshot.StateReady && !known {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(snapshot.BuildRepo(repo, s.Flows, s))
 	})
 	return mux
 }

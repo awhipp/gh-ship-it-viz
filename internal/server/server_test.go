@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -33,7 +34,7 @@ func TestListenBindsLoopback(t *testing.T) {
 
 func TestRootServesEmbeddedPage(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(snapshot.Pending{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -51,7 +52,7 @@ func TestRootServesEmbeddedPage(t *testing.T) {
 
 func TestOverviewPendingBeforeFirstPoll(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(snapshot.Pending{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -67,7 +68,7 @@ func TestOverviewPendingBeforeFirstPoll(t *testing.T) {
 
 func TestSnapshotRouteIsRemoved(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(snapshot.Pending{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -75,10 +76,19 @@ func TestSnapshotRouteIsRemoved(t *testing.T) {
 }
 
 type staticSource struct {
-	snap snapshot.Snapshot
+	snap      snapshot.Snapshot
+	known     bool
+	refreshed *string
 }
 
 func (s staticSource) Snapshot() snapshot.Snapshot { return s.snap }
+
+func (s staticSource) RefreshRepo(_ context.Context, repo string) bool {
+	if s.refreshed != nil {
+		*s.refreshed = repo
+	}
+	return s.known
+}
 
 func TestOverviewReadyEncodesEnvelopeAndSummaries(t *testing.T) {
 	mergedStage := "Merged/Closed"
@@ -165,5 +175,76 @@ func TestBrowserCommand(t *testing.T) {
 
 	if _, _, err := BrowserCommand("plan9", url); err == nil {
 		t.Errorf("BrowserCommand(plan9) returned no error")
+	}
+}
+
+func TestRepoPageServesEmbeddedPageAtRepoPath(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler(staticSource{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api", nil))
+
+	if rec.Code != http.StatusOK || rec.Body.String() != string(web.Page) {
+		t.Errorf("status = %d, want the embedded page with 200", rec.Code)
+	}
+}
+
+func TestRepoAPIRefreshesRepoAndEncodesDocument(t *testing.T) {
+	refreshed := ""
+	planStage := "Plan"
+	src := staticSource{known: true, refreshed: &refreshed, snap: snapshot.Snapshot{
+		State:        snapshot.StateReady,
+		Repositories: []string{"acme/api"},
+		Flows: []snapshot.Flow{{
+			Key: "acme/api/flow-a", Repository: "acme/api", Slug: "flow-a",
+			Stage: &planStage, Badges: []snapshot.Badge{}, Artifacts: []snapshot.Artifact{{Number: 8}},
+		}},
+	}}
+
+	rec := httptest.NewRecorder()
+	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
+
+	if refreshed != "acme/api" {
+		t.Errorf("refreshed repo = %q, want acme/api", refreshed)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), `"artifacts"`) {
+		t.Errorf("repo JSON carries artifacts")
+	}
+	var got snapshot.RepoDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Repository != "acme/api" || len(got.Groups) != 1 || got.Groups[0].Flows[0].Slug != "flow-a" {
+		t.Errorf("document = %+v, want one flow-a card in acme/api", got)
+	}
+}
+
+func TestRepoAPIUnknownRepoIsNotFoundOnceReady(t *testing.T) {
+	src := staticSource{snap: snapshot.Snapshot{State: snapshot.StateReady}}
+
+	rec := httptest.NewRecorder()
+	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/missing", nil))
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestRepoAPIUnknownRepoIsPendingBeforeFirstPoll(t *testing.T) {
+	src := staticSource{snap: snapshot.Pending{}.Snapshot()}
+
+	rec := httptest.NewRecorder()
+	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var got snapshot.RepoDocument
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.State != snapshot.StatePending {
+		t.Errorf("state = %q, want %q", got.State, snapshot.StatePending)
 	}
 }

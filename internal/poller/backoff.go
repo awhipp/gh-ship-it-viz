@@ -67,15 +67,18 @@ func doubledWait(interval time.Duration, streak int) time.Duration {
 	return d
 }
 
-// nextAfterRateLimit counts one more consecutive rate-limit error and returns the next poll time.
+// nextAfterRateLimit counts one more consecutive rate-limit error and returns the retry time.
 // A failed rate_limit call falls back to doubling.
 func (p *Poller) nextAfterRateLimit(ctx context.Context) time.Time {
+	p.mu.Lock()
 	p.rateLimitStreak++
+	streak := p.rateLimitStreak
+	p.mu.Unlock()
 	out, err := p.cfg.Runner.Run(ctx, "api", "rate_limit")
 	if err == nil && out.ExitCode == 0 {
 		if reset, ok, perr := latestExhaustedReset(out.Stdout); perr == nil && ok {
 			return reset.Add(time.Second)
 		}
 	}
-	return p.cfg.Now().Add(doubledWait(p.cfg.Interval, p.rateLimitStreak))
+	return p.cfg.Now().Add(doubledWait(p.cfg.Interval, streak))
 }

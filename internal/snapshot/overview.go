@@ -31,24 +31,21 @@ type Totals struct {
 	Counts
 }
 
-// Overview is the document served at the overview endpoint. It carries aggregate counts only, never per-issue records.
-type Overview struct {
-	State           string        `json:"state"`
-	PollCompletedAt *time.Time    `json:"pollCompletedAt"`
-	NextPollAt      *time.Time    `json:"nextPollAt"`
-	IntervalSeconds int           `json:"intervalSeconds"`
-	Banner          string        `json:"banner"`
-	BannerKind      string        `json:"bannerKind"`
-	Warnings        []string      `json:"warnings"`
-	Drift           Drift         `json:"drift"`
-	Owners          []string      `json:"owners"`
-	Repositories    []RepoSummary `json:"repositories"`
-	Totals          Totals        `json:"totals"`
+// Envelope holds the poll status, banners, and drift that every document carries.
+type Envelope struct {
+	State           string     `json:"state"`
+	PollCompletedAt *time.Time `json:"pollCompletedAt"`
+	NextPollAt      *time.Time `json:"nextPollAt"`
+	IntervalSeconds int        `json:"intervalSeconds"`
+	Banner          string     `json:"banner"`
+	BannerKind      string     `json:"bannerKind"`
+	Warnings        []string   `json:"warnings"`
+	Drift           Drift      `json:"drift"`
+	Owners          []string   `json:"owners"`
 }
 
-// BuildOverview derives the overview document from a snapshot.
-func BuildOverview(s Snapshot) Overview {
-	o := Overview{
+func envelopeOf(s Snapshot) Envelope {
+	return Envelope{
 		State:           s.State,
 		PollCompletedAt: s.PollCompletedAt,
 		NextPollAt:      s.NextPollAt,
@@ -58,8 +55,22 @@ func BuildOverview(s Snapshot) Overview {
 		Warnings:        s.Warnings,
 		Drift:           s.Drift,
 		Owners:          s.Owners,
-		Repositories:    make([]RepoSummary, 0, len(s.Repositories)),
-		Totals:          Totals{Repos: len(s.Repositories), Counts: newCounts()},
+	}
+}
+
+// Overview is the document served at the overview endpoint. It carries aggregate counts only, never per-issue records.
+type Overview struct {
+	Envelope
+	Repositories []RepoSummary `json:"repositories"`
+	Totals       Totals        `json:"totals"`
+}
+
+// BuildOverview derives the overview document from a snapshot.
+func BuildOverview(s Snapshot) Overview {
+	o := Overview{
+		Envelope:     envelopeOf(s),
+		Repositories: make([]RepoSummary, 0, len(s.Repositories)),
+		Totals:       Totals{Repos: len(s.Repositories), Counts: newCounts()},
 	}
 	for _, f := range s.Flows {
 		o.Totals.add(f)
@@ -97,11 +108,21 @@ func (c *Counts) add(f Flow) {
 		return
 	}
 	c.OpenTickets += f.TicketCounts.Open
+	c.BlockedTickets += blockedTickets(f)
+}
+
+// blockedTickets counts open tickets with at least one open blocker. A flow without ticket counts has none.
+func blockedTickets(f Flow) int {
+	if f.TicketCounts == nil {
+		return 0
+	}
+	n := 0
 	for _, a := range f.Artifacts {
 		if a.Kind == KindTicket && strings.EqualFold(a.State, "OPEN") && hasOpenBlocker(a) {
-			c.BlockedTickets++
+			n++
 		}
 	}
+	return n
 }
 
 func hasOpenBlocker(a Artifact) bool {

@@ -2,6 +2,8 @@ package poller
 
 import (
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/discovery"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
@@ -23,10 +25,12 @@ type cacheEntry struct {
 	warnings []string
 	stamps   map[issueKey]issueStamp
 	settled  bool
+	readAt   time.Time
 }
 
-// flowCache retains each discovered flow's last successful read in memory for the process lifetime.
+// flowCache retains each discovered flow's last read in memory for the process lifetime.
 type flowCache struct {
+	mu      sync.Mutex
 	entries map[discovery.Key]cacheEntry
 }
 
@@ -36,6 +40,8 @@ func newFlowCache() *flowCache {
 
 // needsReread reports whether k must be reread given its latest discovered map and spec issues.
 func (c *flowCache) needsReread(k discovery.Key, discovered []discovery.Issue) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	entry, ok := c.entries[k]
 	if !ok || !entry.settled || entry.flow.ReadError != "" {
 		return true
@@ -45,6 +51,8 @@ func (c *flowCache) needsReread(k discovery.Key, discovered []discovery.Issue) b
 
 // get returns the cached flow snapshot and its warnings.
 func (c *flowCache) get(k discovery.Key) (snapshot.Flow, []string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	entry, ok := c.entries[k]
 	if !ok {
 		return snapshot.Flow{}, nil, false
@@ -52,39 +60,52 @@ func (c *flowCache) get(k discovery.Key) (snapshot.Flow, []string, bool) {
 	return entry.flow, entry.warnings, true
 }
 
+// age reports how long before now k was last read. It returns false when k has no entry.
+func (c *flowCache) age(k discovery.Key, now time.Time) (time.Duration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[k]
+	return now.Sub(entry.readAt), ok
+}
+
 // put stores a successful flow read alongside the discovery stamps seen when it was read.
-func (c *flowCache) put(k discovery.Key, discovered []discovery.Issue, f snapshot.Flow, warnings []string) {
+func (c *flowCache) put(k discovery.Key, discovered []discovery.Issue, f snapshot.Flow, warnings []string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.entries[k] = cacheEntry{
 		flow:     f,
 		warnings: append([]string(nil), warnings...),
 		stamps:   buildStamps(discovered),
 		settled:  isSettled(f),
+		readAt:   now,
 	}
 }
 
-// recordError returns the flow to publish after a read failure. When earlier data exists, it
-// preserves that data with ReadError set and retains the last successful discovery stamps so
-// the next poll retries; otherwise it lists the flow with a null stage and discovered links.
-func (c *flowCache) recordError(k discovery.Key, discovered []discovery.Issue, err error) (snapshot.Flow, []string) {
-	if entry, ok := c.entries[k]; ok {
-		f := entry.flow
-		f.ReadError = err.Error()
-		entry.flow = f
-		c.entries[k] = entry
-		return f, entry.warnings
+// recordError stores the flow to publish after a read failure. When earlier data exists, it keeps
+// that data with ReadError set and its last successful discovery stamps, so the next read retries.
+// Otherwise it stores the flow with a null stage and the discovered links.
+func (c *flowCache) recordError(k discovery.Key, discovered []discovery.Issue, err error, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[k]
+	if !ok {
+		entry = cacheEntry{flow: snapshot.Flow{
+			Key:        k.String(),
+			Repository: k.Repository,
+			Slug:       k.Slug,
+			Badges:     []snapshot.Badge{},
+			Artifacts:  discoveredArtifacts(discovered),
+		}}
 	}
-	return snapshot.Flow{
-		Key:        k.String(),
-		Repository: k.Repository,
-		Slug:       k.Slug,
-		Badges:     []snapshot.Badge{},
-		Artifacts:  discoveredArtifacts(discovered),
-		ReadError:  err.Error(),
-	}, nil
+	entry.flow.ReadError = err.Error()
+	entry.readAt = now
+	c.entries[k] = entry
 }
 
 // prune drops cached entries for flow keys absent from the latest discovery result.
 func (c *flowCache) prune(keys []discovery.Key) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	keep := make(map[discovery.Key]struct{}, len(keys))
 	for _, k := range keys {
 		keep[k] = struct{}{}

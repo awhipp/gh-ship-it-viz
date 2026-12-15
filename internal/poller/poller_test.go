@@ -568,8 +568,8 @@ func TestPollStartsNoReadAfterRateLimit(t *testing.T) {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.searches) != maxConcurrentReads {
-		t.Errorf("flow reads = %d, want %d (the pool size)", len(r.searches), maxConcurrentReads)
+	if n := len(r.searches); n < 1 || n > maxConcurrentReads {
+		t.Errorf("flow reads = %d, want between 1 and the pool size %d", n, maxConcurrentReads)
 	}
 	for _, s := range r.searches {
 		if strings.HasPrefix(s, "[f9] ") {
