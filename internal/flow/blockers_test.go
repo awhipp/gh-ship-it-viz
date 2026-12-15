@@ -95,45 +95,45 @@ func TestReadBlockersAndFrontierFixtures(t *testing.T) {
 			t.Fatalf("tickets = %v, want %v", issueNumbers(got.Tickets), want)
 		}
 
-		// Ticket 10: closed, no blockers, never frontier.
+		// Closed base ticket: no blockers, never frontier.
 		if len(got.Tickets[0].Blockers) != 0 {
-			t.Errorf("ticket 10 blockers = %+v, want none", got.Tickets[0].Blockers)
+			t.Errorf("closed base ticket blockers = %+v, want none", got.Tickets[0].Blockers)
 		}
 		if got.Tickets[0].Frontier {
-			t.Errorf("closed ticket 10 has Frontier = true, want false")
+			t.Errorf("closed base ticket has Frontier = true, want false")
 		}
 
-		// Ticket 11: lowest open ticket, but blocked by an open cross-repo issue.
+		// Lowest open ticket, but blocked by an open cross-repo issue.
 		want11 := []Blocker{
 			{Number: 10, Title: "[flow-blk] Ticket: base", URL: "https://github.com/acme/api/issues/10", State: "CLOSED"},
 			{Number: 42, Title: "Shared auth middleware", URL: "https://github.com/otherorg/shared/issues/42", State: "OPEN"},
 		}
 		if !reflect.DeepEqual(got.Tickets[1].Blockers, want11) {
-			t.Errorf("ticket 11 blockers = %+v, want %+v", got.Tickets[1].Blockers, want11)
+			t.Errorf("blocked ticket blockers = %+v, want %+v", got.Tickets[1].Blockers, want11)
 		}
 		if got.Tickets[1].Frontier {
-			t.Errorf("blocked ticket 11 has Frontier = true, want false")
+			t.Errorf("blocked ticket has Frontier = true, want false")
 		}
 
-		// Ticket 12: open, all blockers closed (including cross-repo blocker) -> frontier.
+		// Open ticket with all blockers closed (including cross-repo blocker) -> frontier.
 		want12 := []Blocker{
 			{Number: 10, Title: "[flow-blk] Ticket: base", URL: "https://github.com/acme/api/issues/10", State: "CLOSED"},
 			{Number: 5, Title: "Publish shared schema", URL: "https://github.com/otherorg/shared/issues/5", State: "CLOSED"},
 		}
 		if !reflect.DeepEqual(got.Tickets[2].Blockers, want12) {
-			t.Errorf("ticket 12 blockers = %+v, want %+v", got.Tickets[2].Blockers, want12)
+			t.Errorf("all-closed ticket blockers = %+v, want %+v", got.Tickets[2].Blockers, want12)
 		}
 		if !got.Tickets[2].Frontier {
-			t.Errorf("ticket 12 Frontier = false, want true")
+			t.Errorf("all-closed ticket Frontier = false, want true")
 		}
 
-		// Ticket 13 (empty nodes) and ticket 14 (missing blockedBy): no blockers, not frontier.
+		// Empty-nodes and missing-blockedBy tickets: no blockers, not frontier.
 		for _, idx := range []int{3, 4} {
 			if len(got.Tickets[idx].Blockers) != 0 {
-				t.Errorf("ticket %d blockers = %+v, want none", got.Tickets[idx].Number, got.Tickets[idx].Blockers)
+				t.Errorf("tickets[%d] blockers = %+v, want none", idx, got.Tickets[idx].Blockers)
 			}
 			if got.Tickets[idx].Frontier {
-				t.Errorf("ticket %d Frontier = true, want false", got.Tickets[idx].Number)
+				t.Errorf("tickets[%d] Frontier = true, want false", idx)
 			}
 		}
 
@@ -158,7 +158,7 @@ func TestReadBlockersAndFrontierFixtures(t *testing.T) {
 			{Number: 7, Title: "Export client hook", URL: "https://github.com/upstream/lib/issues/7", State: "OPEN"},
 		}
 		if !reflect.DeepEqual(got.Tickets[2].Blockers, wantExt) {
-			t.Errorf("ticket 22 blockers = %+v, want %+v", got.Tickets[2].Blockers, wantExt)
+			t.Errorf("externally blocked ticket blockers = %+v, want %+v", got.Tickets[2].Blockers, wantExt)
 		}
 	})
 
@@ -256,7 +256,7 @@ func TestMarkFrontier(t *testing.T) {
 				return
 			}
 			if count != 1 || gotNumber != tt.wantNumber {
-				t.Errorf("frontier ticket = #%d (count %d), want #%d (count 1)", gotNumber, count, tt.wantNumber)
+				t.Errorf("frontier ticket number = %d (count %d), want %d (count 1)", gotNumber, count, tt.wantNumber)
 			}
 		})
 	}

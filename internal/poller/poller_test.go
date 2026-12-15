@@ -216,7 +216,7 @@ func TestPollPublishesSnapshot(t *testing.T) {
 				{Number: 7, Title: "[flow-a] Ticket: setup", URL: "https://github.com/acme/api/issues/7", State: "CLOSED"},
 			}
 			if !reflect.DeepEqual(a.Blockers, wantBlockers) {
-				t.Errorf("ticket 8 blockers = %+v, want %+v", a.Blockers, wantBlockers)
+				t.Errorf("blocked ticket blockers = %+v, want %+v", a.Blockers, wantBlockers)
 			}
 		}
 	}
@@ -305,7 +305,7 @@ func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
 	if len(fa.Artifacts) != 2 ||
 		fa.Artifacts[0].Kind != snapshot.KindMap || fa.Artifacts[0].Number != 3 ||
 		fa.Artifacts[1].Kind != snapshot.KindSpec || fa.Artifacts[1].Number != 4 {
-		t.Errorf("flow 1 artifacts = %+v, want discovered map issue 3 and spec issue 4 links", fa.Artifacts)
+		t.Errorf("flow 1 artifacts = %+v, want discovered map and spec issue links", fa.Artifacts)
 	}
 
 	fb := got.Flows[2]

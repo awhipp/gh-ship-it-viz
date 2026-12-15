@@ -386,7 +386,7 @@ func TestCacheRereadsSettledFlowOnNewlyDiscoveredIssue(t *testing.T) {
 		t.Fatalf("reads before new issue = %d, want 1", got)
 	}
 
-	// Discovery returns a new issue number for the same flow key while keeping issues 1 and 2 identical.
+	// Discovery returns a new issue for the same flow key while keeping the map and spec issues identical.
 	r.setSearch([]searchFixtureItem{baseMap}, []searchFixtureItem{baseSpec, newSpec})
 	p.poll(context.Background())
 	if got := r.readCount(key); got != 2 {

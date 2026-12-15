@@ -98,10 +98,10 @@ func TestReadFullFlowPartitionCountsAndCommands(t *testing.T) {
 	}
 
 	if got.Map == nil || got.Map.Number != 1 {
-		t.Errorf("map = %v, want issue 1", got.Map)
+		t.Errorf("map = %v, want map issue", got.Map)
 	}
 	if got.Spec == nil || got.Spec.Number != 6 {
-		t.Errorf("spec = %v, want issue 6", got.Spec)
+		t.Errorf("spec = %v, want spec issue", got.Spec)
 	}
 	if want := []int{2, 3, 4, 5}; !reflect.DeepEqual(issueNumbers(got.DecisionTickets), want) {
 		t.Errorf("decision tickets = %v, want %v", issueNumbers(got.DecisionTickets), want)
@@ -123,7 +123,7 @@ func TestReadFullFlowPartitionCountsAndCommands(t *testing.T) {
 		t.Errorf("pullRequest = %+v, want PR 16 synced", got.PullRequest)
 	}
 	if len(got.Tickets[1].Blockers) != 1 || got.Tickets[1].Blockers[0].Number != 7 {
-		t.Errorf("ticket 8 blockers = %+v, want blocker 7", got.Tickets[1].Blockers)
+		t.Errorf("second ticket blockers = %+v, want its single open blocker", got.Tickets[1].Blockers)
 	}
 	if len(got.Warnings) != 0 {
 		t.Errorf("warnings = %q, want none", got.Warnings)

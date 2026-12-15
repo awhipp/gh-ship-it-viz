@@ -155,9 +155,9 @@ func TestDiscoverRetainsDiscoveredMapAndSpecIssues(t *testing.T) {
 		t.Fatalf("issues for %v = %+v, want map and spec", k, got)
 	}
 	if got[0].Label != "ship-it:map" || got[0].Number != 3 || got[0].URL != "https://github.com/octocat/tools/issues/3" {
-		t.Errorf("first discovered issue = %+v, want map issue 3", got[0])
+		t.Errorf("first discovered issue = %+v, want map issue", got[0])
 	}
 	if got[1].Label != "ship-it:spec" || got[1].Number != 4 || got[1].URL != "https://github.com/octocat/tools/issues/4" {
-		t.Errorf("second discovered issue = %+v, want spec issue 4", got[1])
+		t.Errorf("second discovered issue = %+v, want spec issue", got[1])
 	}
 }
