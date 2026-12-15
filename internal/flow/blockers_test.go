@@ -128,15 +128,12 @@ func TestReadBlockersAndFrontierFixtures(t *testing.T) {
 		}
 
 		// Empty-nodes and missing-blockedBy tickets: no blockers, not frontier.
-		for _, role := range []struct {
-			idx  int
-			name string
-		}{{3, "empty-nodes ticket"}, {4, "missing-blockedBy ticket"}} {
-			if len(got.Tickets[role.idx].Blockers) != 0 {
-				t.Errorf("%s blockers = %+v, want none", role.name, got.Tickets[role.idx].Blockers)
+		for _, idx := range []int{3, 4} {
+			if len(got.Tickets[idx].Blockers) != 0 {
+				t.Errorf("%s blockers = %+v, want none", got.Tickets[idx].Title, got.Tickets[idx].Blockers)
 			}
-			if got.Tickets[role.idx].Frontier {
-				t.Errorf("%s Frontier = true, want false", role.name)
+			if got.Tickets[idx].Frontier {
+				t.Errorf("%s Frontier = true, want false", got.Tickets[idx].Title)
 			}
 		}
 
