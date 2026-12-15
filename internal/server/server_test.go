@@ -72,6 +72,7 @@ type staticSource struct {
 func (s staticSource) Snapshot() snapshot.Snapshot { return s.snap }
 
 func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
+	mergedStage := "Merged/Closed"
 	src := staticSource{snap: snapshot.Snapshot{
 		State:        snapshot.StateReady,
 		Owners:       []string{"acme"},
@@ -82,6 +83,8 @@ func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
 				Key:        "acme/api/flow-a",
 				Repository: "acme/api",
 				Slug:       "flow-a",
+				Stage:      nil,
+				Badges:     []snapshot.Badge{},
 				Branch:     "feat/flow-a",
 				Artifacts: []snapshot.Artifact{
 					{Number: 1, Title: "[flow-a] Map", URL: "https://github.com/acme/api/issues/1", State: "OPEN", Kind: snapshot.KindMap, Labels: []string{"ship-it:map"}},
@@ -98,6 +101,16 @@ func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
 				SpecStateReason: "COMPLETED",
 				ReadError:       "",
 			},
+			{
+				Key:             "acme/api/flow-b",
+				Repository:      "acme/api",
+				Slug:            "flow-b",
+				Stage:           &mergedStage,
+				Badges:          []snapshot.Badge{{Text: "open PR", URL: "https://github.com/acme/api/pull/10"}},
+				Branch:          "feat/flow-b",
+				Artifacts:       []snapshot.Artifact{},
+				SpecStateReason: "COMPLETED",
+			},
 		},
 	}}
 
@@ -112,20 +125,20 @@ func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
 		t.Fatalf("decode raw: %v", err)
 	}
 	flows, ok := raw["flows"].([]any)
-	if !ok || len(flows) != 1 {
-		t.Fatalf("flows = %v, want 1 flow", raw["flows"])
+	if !ok || len(flows) != 2 {
+		t.Fatalf("flows = %v, want 2 flows", raw["flows"])
 	}
 	f, ok := flows[0].(map[string]any)
 	if !ok {
 		t.Fatalf("flow[0] type = %T, want object", flows[0])
 	}
-	for _, field := range []string{"key", "repository", "slug", "stage", "branch", "artifacts", "ticketCounts", "pullRequest", "specStateReason", "readError"} {
+	for _, field := range []string{"key", "repository", "slug", "stage", "badges", "branch", "artifacts", "ticketCounts", "pullRequest", "specStateReason", "readError"} {
 		if _, exists := f[field]; !exists {
 			t.Errorf("flow JSON missing field %q", field)
 		}
 	}
 	if f["stage"] != nil {
-		t.Errorf("flow stage = %v, want null", f["stage"])
+		t.Errorf("flow 0 stage = %v, want null", f["stage"])
 	}
 	artifacts, ok := f["artifacts"].([]any)
 	if !ok || len(artifacts) != 2 {
@@ -153,6 +166,25 @@ func TestSnapshotReadyEncodesFlowFields(t *testing.T) {
 	}
 	if blk["url"] != "https://github.com/otherorg/shared/issues/5" {
 		t.Errorf("blocker url = %v, want cross-repo URL", blk["url"])
+	}
+
+	f1, ok := flows[1].(map[string]any)
+	if !ok {
+		t.Fatalf("flow[1] type = %T, want object", flows[1])
+	}
+	if f1["stage"] != "Merged/Closed" {
+		t.Errorf("flow 1 stage = %v, want Merged/Closed", f1["stage"])
+	}
+	if f1["specStateReason"] != "COMPLETED" {
+		t.Errorf("flow 1 specStateReason = %v, want COMPLETED", f1["specStateReason"])
+	}
+	badges, ok := f1["badges"].([]any)
+	if !ok || len(badges) != 1 {
+		t.Fatalf("flow 1 badges = %v, want 1 badge", f1["badges"])
+	}
+	b0, ok := badges[0].(map[string]any)
+	if !ok || b0["text"] != "open PR" || b0["url"] != "https://github.com/acme/api/pull/10" {
+		t.Errorf("flow 1 badge[0] = %v, want open PR with PR URL", badges[0])
 	}
 }
 

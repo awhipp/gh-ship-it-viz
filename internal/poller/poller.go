@@ -2,6 +2,7 @@ package poller
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/awhipp/gh-ship-it-viz/internal/flow"
 	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
+	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
 
 // Config holds the inputs for a Poller. Nil Now and Wait use the real clock.
@@ -102,6 +104,7 @@ func (p *Poller) poll(ctx context.Context) {
 				Key:        k.String(),
 				Repository: k.Repository,
 				Slug:       k.Slug,
+				Badges:     []snapshot.Badge{},
 				Artifacts:  discoveredArtifacts(found.Issues[k]),
 				ReadError:  readErr.Error(),
 			})
@@ -156,16 +159,74 @@ func flowToSnapshot(k discovery.Key, res flow.Result) snapshot.Flow {
 		}
 	}
 
+	derived := stage.Derive(stageInput(res))
+	stageName := derived.Stage
+	badges := make([]snapshot.Badge, 0, len(derived.Badges))
+	for _, b := range derived.Badges {
+		badges = append(badges, snapshot.Badge{
+			Text: b.Text,
+			URL:  b.URL,
+		})
+	}
+
 	return snapshot.Flow{
 		Key:             k.String(),
 		Repository:      k.Repository,
 		Slug:            k.Slug,
+		Stage:           &stageName,
+		Badges:          badges,
 		Branch:          res.Branch,
 		Artifacts:       artifacts,
 		TicketCounts:    counts,
 		PullRequest:     pr,
 		SpecStateReason: res.SpecStateReason,
 	}
+}
+
+func stageInput(res flow.Result) stage.Input {
+	in := stage.Input{
+		BranchReadable:         res.Branch != "",
+		TicketCount:            len(res.Tickets),
+		OpenTickets:            res.TicketCounts.Open,
+		OpenUnvalidatedTickets: res.TicketCounts.Open - res.TicketCounts.OpenValidated,
+		UnpreparedBugs:         countUnpreparedBugs(res.Bugs),
+	}
+	if res.Map != nil {
+		in.Map = &stage.Issue{State: res.Map.State, Labels: res.Map.Labels}
+	}
+	if res.Spec != nil {
+		in.Spec = &stage.Issue{State: res.Spec.State, Labels: res.Spec.Labels}
+	}
+	if res.PullRequest != nil {
+		in.PullRequest = &stage.PullRequest{
+			State: res.PullRequest.State,
+			URL:   res.PullRequest.URL,
+			Stale: res.PullRequest.Stale,
+		}
+	}
+	return in
+}
+
+func countUnpreparedBugs(bugs []flow.Issue) int {
+	n := 0
+	for _, b := range bugs {
+		if !strings.EqualFold(b.State, "OPEN") {
+			continue
+		}
+		if !hasLabel(b.Labels, "ship-it:ticket") {
+			n++
+		}
+	}
+	return n
+}
+
+func hasLabel(labels []string, want string) bool {
+	for _, l := range labels {
+		if l == want {
+			return true
+		}
+	}
+	return false
 }
 
 func issueToArtifact(iss flow.Issue, kind string) snapshot.Artifact {

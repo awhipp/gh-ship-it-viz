@@ -20,6 +20,11 @@ body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1f2328; line-
 .artifact-item a, .artifact-group a { color: #0969da; text-decoration: none; }
 .artifact-item a:hover, .artifact-group a:hover { text-decoration: underline; }
 .badge { display: inline-block; padding: .1rem .45rem; border-radius: 999px; font-size: .8rem; font-weight: 600; }
+.badge.stage { background: #ddf4ff; border: 1px solid #54aeff; color: #0969da; }
+.badge.stage-merged { background: #fbefff; border: 1px solid #d2a8ff; color: #8250df; }
+.badge.substate { background: #fff8c5; border: 1px solid #d4a72c; color: #9a6700; }
+a.badge.substate { text-decoration: none; }
+a.badge.substate:hover { text-decoration: underline; }
 .badge.error { background: #ffebe9; border: 1px solid #cf222e; color: #cf222e; }
 .badge.warn { background: #fff8c5; border: 1px solid #d4a72c; color: #9a6700; margin-left: .4rem; }
 .badge.frontier { background: #dafbe1; border: 1px solid #1a7f37; color: #1a7f37; margin-left: .4rem; }
@@ -130,8 +135,23 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 
     var header = el("div", null, "flow-header");
     header.append(el("strong", f.slug, "flow-slug"));
+    if (f.stage != null && f.stage !== "") {
+      var stageCls = f.stage === "Merged/Closed" ? "badge stage-merged" : "badge stage";
+      header.append(el("span", f.stage, stageCls));
+      (f.badges || []).forEach(function (b) {
+        if (b.url) {
+          var badgeLink = link(b.url, b.text);
+          badgeLink.className = "badge substate";
+          header.append(badgeLink);
+        } else {
+          header.append(el("span", b.text, "badge substate"));
+        }
+      });
+    }
+    if (f.stage === "Merged/Closed" && f.specStateReason) {
+      header.append(el("span", "spec: " + f.specStateReason, "meta"));
+    }
     if (f.branch) header.append(el("span", "branch: " + f.branch, "meta"));
-    if (f.specStateReason) header.append(el("span", "spec: " + f.specStateReason, "meta"));
     if (f.readError) header.append(el("span", "Read error: " + f.readError, "badge error"));
     row.append(header);
 

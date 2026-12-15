@@ -52,12 +52,19 @@ type PullRequest struct {
 	Stale  bool   `json:"stale"`
 }
 
-// Flow holds one discovered flow's metadata, artifacts, ticket counts, pull request, and read error.
+// Badge is one sub-state badge attached to a flow's stage, with an optional link URL.
+type Badge struct {
+	Text string `json:"text"`
+	URL  string `json:"url,omitempty"`
+}
+
+// Flow holds one discovered flow's metadata, stage, badges, artifacts, ticket counts, pull request, and read error.
 type Flow struct {
 	Key             string        `json:"key"`
 	Repository      string        `json:"repository"`
 	Slug            string        `json:"slug"`
 	Stage           *string       `json:"stage"`
+	Badges          []Badge       `json:"badges"`
 	Branch          string        `json:"branch"`
 	Artifacts       []Artifact    `json:"artifacts"`
 	TicketCounts    *TicketCounts `json:"ticketCounts"`

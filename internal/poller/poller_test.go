@@ -13,6 +13,7 @@ import (
 
 	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
+	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
 
 func mustReadFixture(parts ...string) []byte {
@@ -155,8 +156,11 @@ func TestPollPublishesSnapshot(t *testing.T) {
 	if fa.Key != "acme/api/flow-a" || fa.Repository != "acme/api" || fa.Slug != "flow-a" {
 		t.Errorf("flow 0 identity = (%q, %q, %q)", fa.Key, fa.Repository, fa.Slug)
 	}
-	if fa.Stage != nil {
-		t.Errorf("flow 0 stage = %v, want nil", fa.Stage)
+	if fa.Stage == nil || *fa.Stage != stage.Plan {
+		t.Errorf("flow 0 stage = %v, want %q", fa.Stage, stage.Plan)
+	}
+	if fa.Badges == nil || len(fa.Badges) != 0 {
+		t.Errorf("flow 0 badges = %+v, want empty non-nil slice", fa.Badges)
 	}
 	if fa.Branch != "feat/flow-a" {
 		t.Errorf("flow 0 branch = %q, want %q", fa.Branch, "feat/flow-a")
@@ -216,6 +220,12 @@ func TestPollPublishesSnapshot(t *testing.T) {
 	if fb.Key != "octocat/tools/flow-b" || fb.SpecStateReason != "COMPLETED" {
 		t.Errorf("flow 1 = (%q, specStateReason=%q), want octocat/tools/flow-b COMPLETED", fb.Key, fb.SpecStateReason)
 	}
+	if fb.Stage == nil || *fb.Stage != stage.MergedClosed {
+		t.Errorf("flow 1 stage = %v, want %q", fb.Stage, stage.MergedClosed)
+	}
+	if fb.Badges == nil || len(fb.Badges) != 0 {
+		t.Errorf("flow 1 badges = %+v, want empty non-nil slice", fb.Badges)
+	}
 	if fb.PullRequest == nil || fb.PullRequest.State != "MERGED" {
 		t.Errorf("flow 1 pullRequest = %+v, want MERGED PR kept for provenance", fb.PullRequest)
 	}
@@ -260,6 +270,9 @@ func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
 	if fa.Stage != nil {
 		t.Errorf("flow 1 stage = %v, want nil", fa.Stage)
 	}
+	if fa.Badges == nil || len(fa.Badges) != 0 {
+		t.Errorf("flow 1 badges = %+v, want empty non-nil slice on failed read", fa.Badges)
+	}
 	if fa.TicketCounts != nil {
 		t.Errorf("flow 1 ticketCounts = %+v, want nil on failed first read", fa.TicketCounts)
 	}
@@ -273,9 +286,127 @@ func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
 	if fb.ReadError != "" {
 		t.Errorf("flow 2 readError = %q, want empty (poll must continue)", fb.ReadError)
 	}
+	if fb.Stage == nil || *fb.Stage != stage.MergedClosed {
+		t.Errorf("flow 2 stage = %v, want %q", fb.Stage, stage.MergedClosed)
+	}
 	if fb.PullRequest == nil || fb.PullRequest.State != "MERGED" {
 		t.Errorf("flow 2 pullRequest = %+v, want MERGED PR", fb.PullRequest)
 	}
+}
+
+func TestPollDerivesStageBadgesAndSpecStateReason(t *testing.T) {
+	issuesClosedSpec := `[
+		{"number": 5, "title": "[flow-a] Map", "url": "https://github.com/acme/api/issues/5", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 6, "title": "[flow-a] Spec", "url": "https://github.com/acme/api/issues/6", "body": "## Source\n- **Branch**: feat/flow-a\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "NOT_PLANNED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+	issuesUnpreparedBug := `[
+		{"number": 5, "title": "[flow-a] Map", "url": "https://github.com/acme/api/issues/5", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 6, "title": "[flow-a] Spec", "url": "https://github.com/acme/api/issues/6", "body": "## Source\n- **Branch**: feat/flow-a\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 7, "title": "[flow-a] Ticket: done", "url": "https://github.com/acme/api/issues/7", "body": "", "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 8, "title": "[flow-a] Bug: crash", "url": "https://github.com/acme/api/issues/8", "body": "", "labels": [{"name": "ship-it:bug"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+	issuesNoBranch := `[
+		{"number": 5, "title": "[flow-a] Map", "url": "https://github.com/acme/api/issues/5", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 6, "title": "[flow-a] Spec", "url": "https://github.com/acme/api/issues/6", "body": "## Problem\nNo branch line.\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 7, "title": "[flow-a] Ticket: done", "url": "https://github.com/acme/api/issues/7", "body": "", "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+	issuesPreparedBug := `[
+		{"number": 5, "title": "[flow-a] Map", "url": "https://github.com/acme/api/issues/5", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 6, "title": "[flow-a] Spec", "url": "https://github.com/acme/api/issues/6", "body": "## Source\n- **Branch**: feat/flow-a\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 7, "title": "[flow-a] Bug: closed", "url": "https://github.com/acme/api/issues/7", "body": "", "labels": [{"name": "ship-it:bug"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 8, "title": "[flow-a] Bug: prepared", "url": "https://github.com/acme/api/issues/8", "body": "", "labels": [{"name": "ship-it:bug"}, {"name": "ship-it:ticket"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+
+	searchOne := `[{"repository":{"nameWithOwner":"acme/api"},"number":5,"title":"[flow-a] Map","url":"https://github.com/acme/api/issues/5","state":"CLOSED","updatedAt":"2026-01-01T00:00:00Z"}]`
+
+	tests := []struct {
+		name            string
+		issuesJSON      string
+		prsJSON         string
+		wantStage       string
+		wantBadges      []snapshot.Badge
+		wantStateReason string
+	}{
+		{
+			name:            "closed spec with OPEN PR emits Merged/Closed, open PR link badge, and spec stateReason",
+			issuesJSON:      issuesClosedSpec,
+			prsJSON:         string(prsOpenSyncedJSON),
+			wantStage:       stage.MergedClosed,
+			wantBadges:      []snapshot.Badge{{Text: "open PR", URL: "https://github.com/acme/api/pull/16"}},
+			wantStateReason: "NOT_PLANNED",
+		},
+		{
+			name:       "open bug lacking ship-it:ticket routes to Tickets",
+			issuesJSON: issuesUnpreparedBug,
+			prsJSON:    "[]",
+			wantStage:  stage.Tickets,
+			wantBadges: []snapshot.Badge{},
+		},
+		{
+			name:       "closed bug and prepared validated bug route to Implement",
+			issuesJSON: issuesPreparedBug,
+			prsJSON:    "[]",
+			wantStage:  stage.Implement,
+			wantBadges: []snapshot.Badge{},
+		},
+		{
+			name:       "open reviewed spec with no readable branch routes to Review close-out pending",
+			issuesJSON: issuesNoBranch,
+			prsJSON:    string(prsOpenSyncedJSON),
+			wantStage:  stage.Review,
+			wantBadges: []snapshot.Badge{{Text: "close-out pending"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := &stageFixtureRunner{
+				searchJSON: searchOne,
+				issuesJSON: tt.issuesJSON,
+				prsJSON:    tt.prsJSON,
+			}
+			p := New(Config{Runner: runner, Login: "octocat", Interval: 60 * time.Second})
+			p.poll(context.Background())
+
+			got := p.Snapshot()
+			if len(got.Flows) != 1 {
+				t.Fatalf("flows len = %d, want 1", len(got.Flows))
+			}
+			f := got.Flows[0]
+			if f.Stage == nil || *f.Stage != tt.wantStage {
+				t.Errorf("stage = %v, want %q", f.Stage, tt.wantStage)
+			}
+			if !reflect.DeepEqual(f.Badges, tt.wantBadges) {
+				t.Errorf("badges = %+v, want %+v", f.Badges, tt.wantBadges)
+			}
+			if f.SpecStateReason != tt.wantStateReason {
+				t.Errorf("specStateReason = %q, want %q", f.SpecStateReason, tt.wantStateReason)
+			}
+		})
+	}
+}
+
+type stageFixtureRunner struct {
+	searchJSON string
+	issuesJSON string
+	prsJSON    string
+}
+
+func (r *stageFixtureRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
+	switch args[0] {
+	case "api":
+		return ghrunner.Result{Stdout: []byte("")}, nil
+	case "search":
+		if argValue(args, "--label") == "ship-it:spec" {
+			return ghrunner.Result{Stdout: []byte("[]")}, nil
+		}
+		return ghrunner.Result{Stdout: []byte(r.searchJSON)}, nil
+	case "issue":
+		return ghrunner.Result{Stdout: []byte(r.issuesJSON)}, nil
+	case "pr":
+		return ghrunner.Result{Stdout: []byte(r.prsJSON)}, nil
+	}
+	return ghrunner.Result{}, errors.New("unexpected gh command")
 }
 
 func TestPollPropagatesFlowTruncationWarning(t *testing.T) {
