@@ -1,0 +1,4 @@
+[
+  {"repository":{"nameWithOwner":"octocat/tools"},"number":3,"title":"[flow-a] Map for tools","url":"https://github.com/octocat/tools/issues/3","state":"OPEN","updatedAt":"2026-01-01T00:00:00Z"},
+  {"repository":{"nameWithOwner":"acme/api"},"number":7,"title":"[flow-c] Map for api","url":"https://github.com/acme/api/issues/7","state":"CLOSED","updatedAt":"2026-01-02T00:00:00Z"}
+]

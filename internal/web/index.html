@@ -3,8 +3,76 @@
 <head>
 <meta charset="utf-8">
 <title>gh ship-it-viz</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1f2328; }
+.notice { background: #fff8c5; border: 1px solid #d4a72c; padding: .4rem .6rem; margin: .3rem 0; }
+.repo { margin-top: 1.2rem; }
+.repo h2 { font-size: 1.05rem; margin: .3rem 0; }
+.flow { margin-left: 1rem; }
+footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
+</style>
 </head>
 <body>
-<p>Loading...</p>
+<p id="loading">Loading...</p>
+<div id="notices"></div>
+<p id="times"></p>
+<div id="flows"></div>
+<footer id="footer"></footer>
+<script>
+(function () {
+  var refreshMs = 5000;
+  var loading = document.getElementById("loading");
+  var notices = document.getElementById("notices");
+  var times = document.getElementById("times");
+  var flows = document.getElementById("flows");
+  var footer = document.getElementById("footer");
+
+  function el(tag, text, cls) {
+    var n = document.createElement(tag);
+    n.textContent = text;
+    if (cls) n.className = cls;
+    return n;
+  }
+
+  function clock(iso) {
+    return iso ? new Date(iso).toLocaleTimeString() : "-";
+  }
+
+  function render(s) {
+    loading.hidden = s.state === "ready";
+
+    notices.replaceChildren();
+    if (s.banner) notices.append(el("div", s.banner, "notice"));
+    (s.warnings || []).forEach(function (w) { notices.append(el("div", w, "notice")); });
+
+    times.textContent = s.pollCompletedAt
+      ? "Last poll " + clock(s.pollCompletedAt) + " | next poll " + clock(s.nextPollAt)
+      : "";
+
+    flows.replaceChildren();
+    (s.repositories || []).forEach(function (repo) {
+      var section = el("section", null, "repo");
+      section.append(el("h2", repo));
+      (s.flows || []).forEach(function (f) {
+        if (f.repository === repo) section.append(el("div", f.slug, "flow"));
+      });
+      flows.append(section);
+    });
+
+    var owners = (s.owners || []).join(", ") || "none yet";
+    footer.textContent = "Owners searched: " + owners + ". Organizations enforcing SAML SSO need SSO authorization for the gh token, or their flows may be missing.";
+  }
+
+  function refresh() {
+    fetch("/api/snapshot", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(render)
+      .catch(function (err) { notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice")); });
+  }
+
+  refresh();
+  setInterval(refresh, refreshMs);
+})();
+</script>
 </body>
 </html>

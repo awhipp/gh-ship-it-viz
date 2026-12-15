@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
+	"github.com/awhipp/gh-ship-it-viz/internal/poller"
 	"github.com/awhipp/gh-ship-it-viz/internal/server"
-	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 )
 
 const minInterval = 60 * time.Second
@@ -54,11 +54,6 @@ func checkLogin(ctx context.Context, runner ghrunner.Runner) (string, error) {
 	return strings.TrimSpace(string(res.Stdout)), nil
 }
 
-// session carries the login for the poller, which receives it in the next slice.
-type session struct {
-	login string
-}
-
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, runner ghrunner.Runner, open func(string) error) int {
 	cfg, err := parseArgs(args, stderr)
 	if err != nil {
@@ -70,9 +65,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, runner gh
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	sess := session{login: login}
-	_ = sess
-
 	ln, err := server.Listen()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -87,7 +79,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, runner gh
 		}
 	}
 
-	srv := &http.Server{Handler: server.Handler(snapshot.Pending{})}
+	p := poller.New(poller.Config{Runner: runner, Login: login, Interval: cfg.interval})
+	go p.Run(ctx)
+	srv := &http.Server{Handler: server.Handler(p)}
 	go func() {
 		<-ctx.Done()
 		srv.Shutdown(context.Background())
