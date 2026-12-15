@@ -90,7 +90,7 @@ type Flow struct {
 	ReadError       string        `json:"readError"`
 }
 
-// Snapshot is the document served at the snapshot endpoint.
+// Snapshot is the poller's published state, from which overview documents are built.
 type Snapshot struct {
 	State           string     `json:"state"`
 	PollCompletedAt *time.Time `json:"pollCompletedAt"`

@@ -6,64 +6,37 @@
 <style>
 body { font-family: system-ui, sans-serif; margin: 1.5rem; color: #1f2328; line-height: 1.4; }
 .notice { background: #fff8c5; border: 1px solid #d4a72c; padding: .4rem .6rem; margin: .3rem 0; border-radius: 4px; }
-.repo { margin-top: 1.4rem; }
-.repo h2 { font-size: 1.05rem; margin: .3rem 0 .5rem; border-bottom: 1px solid #d0d7de; padding-bottom: .2rem; }
-.flow { margin: .6rem 0 .8rem 1rem; padding: .5rem .7rem; border: 1px solid #d0d7de; border-radius: 6px; }
-.flow-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.flow-slug { font-size: 1rem; }
+.counters { display: flex; flex-wrap: wrap; gap: .8rem; margin: .8rem 0 .4rem; }
+.counter { border: 1px solid #d0d7de; border-radius: 6px; padding: .4rem .7rem; min-width: 7rem; }
+.counter-value { font-size: 1.3rem; font-weight: 600; }
+.counter-label { color: #59636e; font-size: .85rem; }
+.stages { color: #59636e; font-size: .9rem; margin-bottom: .8rem; }
+.repo { margin: .6rem 0; padding: .5rem .7rem; border: 1px solid #d0d7de; border-radius: 6px; }
+.repo a { color: #0969da; text-decoration: none; font-weight: 600; }
+.repo a:hover { text-decoration: underline; }
+.repo-counts { font-size: .9rem; margin-top: .25rem; }
+.empty { color: #59636e; }
 .meta { color: #59636e; font-size: .85rem; }
-.progress { margin-top: .3rem; font-size: .9rem; color: #1f2328; }
-.artifacts { margin-top: .35rem; font-size: .9rem; }
-.artifact-group { margin: .2rem 0; }
-.group-label { font-weight: 600; margin-right: .4rem; color: #59636e; }
-.artifact-item { margin-right: .6rem; }
-.artifact-item a, .artifact-group a { color: #0969da; text-decoration: none; }
-.artifact-item a:hover, .artifact-group a:hover { text-decoration: underline; }
-.badge { display: inline-block; padding: .1rem .45rem; border-radius: 999px; font-size: .8rem; font-weight: 600; }
-.badge.stage { background: #ddf4ff; border: 1px solid #54aeff; color: #0969da; }
-.badge.stage-merged { background: #fbefff; border: 1px solid #d2a8ff; color: #8250df; }
-.badge.substate { background: #fff8c5; border: 1px solid #d4a72c; color: #9a6700; }
-a.badge.substate { text-decoration: none; }
-a.badge.substate:hover { text-decoration: underline; }
-.badge.error { background: #ffebe9; border: 1px solid #cf222e; color: #cf222e; }
-.badge.warn { background: #fff8c5; border: 1px solid #d4a72c; color: #9a6700; margin-left: .4rem; }
-.badge.frontier { background: #dafbe1; border: 1px solid #1a7f37; color: #1a7f37; margin-left: .4rem; }
-.tickets { margin-top: .45rem; font-size: .9rem; }
-.ticket-list { list-style: none; padding-left: 1rem; margin: .2rem 0 0; }
-.ticket { margin: .25rem 0; }
-.ticket a { color: #0969da; text-decoration: none; }
-.ticket a:hover { text-decoration: underline; }
-.blockers { margin: .15rem 0 0 1rem; font-size: .85rem; color: #59636e; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
-.blockers-label { font-weight: 600; }
-.blocker { display: inline-block; padding: .05rem .4rem; border-radius: 4px; }
-.blocker-open { background: #ffebe9; border: 1px solid #cf222e; color: #cf222e; font-weight: 600; }
-.blocker-open a { color: #cf222e; }
-.blocker-closed { background: #f6f8fa; border: 1px solid #d0d7de; color: #59636e; text-decoration: line-through; }
-.blocker-closed a { color: #59636e; }
 footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 </style>
 </head>
 <body>
 <p id="loading">Loading...</p>
 <div id="notices"></div>
-<p id="times"></p>
-<div id="flows"></div>
+<p id="times" class="meta"></p>
+<div id="totals"></div>
+<div id="repos"></div>
 <footer id="footer"></footer>
 <script>
 (function () {
   var refreshMs = 5000;
+  var stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Unknown"];
   var loading = document.getElementById("loading");
   var notices = document.getElementById("notices");
   var times = document.getElementById("times");
-  var flows = document.getElementById("flows");
+  var totals = document.getElementById("totals");
+  var repos = document.getElementById("repos");
   var footer = document.getElementById("footer");
-
-  var artifactGroups = [
-    { kind: "map", label: "Map" },
-    { kind: "decision", label: "Decision tickets" },
-    { kind: "spec", label: "Spec" },
-    { kind: "bug", label: "Bugs" }
-  ];
 
   function el(tag, text, cls) {
     var n = document.createElement(tag);
@@ -72,165 +45,85 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     return n;
   }
 
-  function link(href, text) {
-    var a = document.createElement("a");
-    a.href = href;
-    a.target = "_blank";
-    a.rel = "noopener";
-    a.textContent = text;
-    return a;
-  }
-
   function clock(iso) {
     return iso ? new Date(iso).toLocaleTimeString() : "-";
   }
 
-  function blockerRepo(url) {
-    var m = /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/issues\/\d+/.exec(url || "");
-    return m ? m[1] : "";
+  function counter(label, value) {
+    var box = el("div", null, "counter");
+    box.append(el("div", String(value), "counter-value"), el("div", label, "counter-label"));
+    return box;
   }
 
-  function blockerLabel(b, flowRepo) {
-    var repo = blockerRepo(b.url);
-    var ref = (repo && repo !== flowRepo ? repo : "") + "#" + b.number;
-    var text = b.title ? ref + " " + b.title : ref;
-    return b.state ? text + " (" + b.state + ")" : text;
+  function stageText(byStage) {
+    return stageOrder
+      .filter(function (s) { return byStage[s] > 0; })
+      .map(function (s) { return s + " " + byStage[s]; })
+      .join(", ") || "none";
   }
 
-  function renderTickets(list, flowRepo) {
-    var tickets = list
-      .filter(function (a) { return a.kind === "ticket"; })
-      .slice()
-      .sort(function (a, b) { return a.number - b.number; });
-    if (tickets.length === 0) return null;
-
-    var wrap = el("div", null, "tickets");
-    wrap.append(el("div", "Tickets:", "group-label"));
-    var ul = el("ul", null, "ticket-list");
-    tickets.forEach(function (t) {
-      var li = el("li", null, "ticket");
-      li.append(link(t.url, "#" + t.number + " " + t.title + " (" + t.state + ")"));
-      if (t.frontier) li.append(el("span", "frontier", "badge frontier"));
-
-      var blockers = t.blockers || [];
-      if (blockers.length > 0) {
-        var blkWrap = el("div", null, "blockers");
-        blkWrap.append(el("span", "Blocked by:", "blockers-label"));
-        blockers.forEach(function (b) {
-          var isOpen = String(b.state || "").toUpperCase() === "OPEN";
-          var item = el("span", null, isOpen ? "blocker blocker-open" : "blocker blocker-closed");
-          item.append(link(b.url, blockerLabel(b, flowRepo)));
-          blkWrap.append(item);
-        });
-        li.append(blkWrap);
-      }
-      ul.append(li);
-    });
-    wrap.append(ul);
-    return wrap;
+  function countLine(c) {
+    return "Active flows: " + c.activeFlows + " (" + stageText(c.flowsByStage) + "). Open tickets: " +
+      c.openTickets + ". Blocked tickets: " + c.blockedTickets + ". Awaiting human gate: " + c.awaitingHumanGate + ".";
   }
 
-  function renderFlow(f) {
-    var row = el("article", null, "flow");
-
-    var header = el("div", null, "flow-header");
-    header.append(el("strong", f.slug, "flow-slug"));
-    if (f.stage != null && f.stage !== "") {
-      var stageCls = f.stage === "Merged/Closed" ? "badge stage-merged" : "badge stage";
-      header.append(el("span", f.stage, stageCls));
-      (f.badges || []).forEach(function (b) {
-        if (b.url) {
-          var badgeLink = link(b.url, b.text);
-          badgeLink.className = "badge substate";
-          header.append(badgeLink);
-        } else {
-          header.append(el("span", b.text, "badge substate"));
-        }
-      });
-    }
-    if (f.stage === "Merged/Closed" && f.specStateReason) {
-      header.append(el("span", "spec: " + f.specStateReason, "meta"));
-    }
-    if (f.branch) header.append(el("span", "branch: " + f.branch, "meta"));
-    if (f.readError) header.append(el("span", "Read error: " + f.readError, "badge error"));
-    row.append(header);
-
-    if (f.ticketCounts) {
-      var tc = f.ticketCounts;
-      row.append(el(
-        "div",
-        "Tickets: " + tc.closed + " closed, " + tc.open + " open, " + tc.openValidated + " open validated",
-        "progress"
-      ));
-    }
-
-    var artifactsEl = el("div", null, "artifacts");
-    var list = f.artifacts || [];
-    artifactGroups.forEach(function (g) {
-      var items = list.filter(function (a) { return a.kind === g.kind; });
-      if (items.length === 0) return;
-      var group = el("div", null, "artifact-group");
-      group.append(el("span", g.label + ":", "group-label"));
-      items.forEach(function (a) {
-        var span = el("span", null, "artifact-item");
-        span.append(link(a.url, "#" + a.number + " " + a.title + " (" + a.state + ")"));
-        group.append(span);
-      });
-      artifactsEl.append(group);
-    });
-
-    if (f.pullRequest) {
-      var pr = f.pullRequest;
-      var prGroup = el("div", null, "artifact-group");
-      prGroup.append(el("span", "Branch pull request:", "group-label"));
-      prGroup.append(link(pr.url, "#" + pr.number + " (" + pr.state + ")"));
-      if (pr.stale) prGroup.append(el("span", "PR body stale", "badge warn"));
-      artifactsEl.append(prGroup);
-    }
-
-    if (artifactsEl.childNodes.length > 0) row.append(artifactsEl);
-
-    var ticketsEl = renderTickets(list, f.repository);
-    if (ticketsEl) row.append(ticketsEl);
+  function renderRepo(r) {
+    var row = el("section", null, "repo");
+    var name = document.createElement("a");
+    name.href = "/repos/" + r.repository;
+    name.textContent = r.repository;
+    row.append(name, el("div", countLine(r), "repo-counts"));
     return row;
   }
 
-  function render(s) {
-    loading.hidden = s.state === "ready";
+  function render(o) {
+    var ready = o.state === "ready";
+    loading.hidden = ready;
 
     notices.replaceChildren();
-    if (s.bannerKind === "rate-limit") {
-      notices.append(el("div", "GitHub rate limit reached: " + s.banner + ". Next poll " + clock(s.nextPollAt) + ".", "notice"));
-    } else if (s.banner) {
-      notices.append(el("div", s.banner, "notice"));
+    if (o.bannerKind === "rate-limit") {
+      notices.append(el("div", "GitHub rate limit reached: " + o.banner + ". Next poll " + clock(o.nextPollAt) + ".", "notice"));
+    } else if (o.banner) {
+      notices.append(el("div", o.banner, "notice"));
     }
-    if (s.drift.status === "changed") {
-      notices.append(el("div", "ship-it routing drift: pinned " + s.drift.pinnedVersion + ", latest " + s.drift.latestVersion + ".", "notice"));
-    } else if (s.drift.status === "unavailable") {
+    if (o.drift.status === "changed") {
+      notices.append(el("div", "ship-it routing drift: pinned " + o.drift.pinnedVersion + ", latest " + o.drift.latestVersion + ".", "notice"));
+    } else if (o.drift.status === "unavailable") {
       notices.append(el("div", "drift check unavailable", "notice"));
     }
-    (s.warnings || []).forEach(function (w) { notices.append(el("div", w, "notice")); });
+    (o.warnings || []).forEach(function (w) { notices.append(el("div", w, "notice")); });
 
-    times.textContent = s.pollCompletedAt
-      ? "Last poll " + clock(s.pollCompletedAt) + " | next poll " + clock(s.nextPollAt)
+    times.textContent = o.pollCompletedAt
+      ? "Last poll " + clock(o.pollCompletedAt) + " | next poll " + clock(o.nextPollAt)
       : "";
 
-    flows.replaceChildren();
-    (s.repositories || []).forEach(function (repo) {
-      var section = el("section", null, "repo");
-      section.append(el("h2", repo));
-      (s.flows || []).forEach(function (f) {
-        if (f.repository === repo) section.append(renderFlow(f));
-      });
-      flows.append(section);
-    });
-
-    var owners = (s.owners || []).join(", ") || "none yet";
+    var owners = (o.owners || []).join(", ") || "none yet";
     footer.textContent = "Owners searched: " + owners + ". Organizations enforcing SAML SSO need SSO authorization for the gh token, or their flows may be missing.";
+
+    totals.replaceChildren();
+    repos.replaceChildren();
+    if (!ready) return;
+
+    var t = o.totals;
+    var counters = el("div", null, "counters");
+    counters.append(
+      counter("repos", t.repos),
+      counter("active flows", t.activeFlows),
+      counter("open tickets", t.openTickets),
+      counter("blocked tickets", t.blockedTickets),
+      counter("awaiting human gate", t.awaitingHumanGate),
+      counter("routing drift", o.drift.status || "checking")
+    );
+    totals.append(counters, el("div", "Flows by stage: " + stageText(t.flowsByStage), "stages"));
+
+    if (o.repositories.length === 0) {
+      repos.append(el("p", "No ship-it flows found.", "empty"));
+    }
+    o.repositories.forEach(function (r) { repos.append(renderRepo(r)); });
   }
 
   function refresh() {
-    fetch("/api/snapshot", { cache: "no-store" })
+    fetch("/api/overview", { cache: "no-store" })
       .then(function (r) { return r.json(); })
       .then(render)
       .catch(function (err) { notices.replaceChildren(el("div", "Cannot reach the local server: " + err, "notice")); });

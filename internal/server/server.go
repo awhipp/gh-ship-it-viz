@@ -17,16 +17,16 @@ func Listen() (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
-// Handler serves the embedded page at / and the snapshot at /api/snapshot.
+// Handler serves the embedded page at / and the overview at /api/overview.
 func Handler(src snapshot.Source) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(web.Page)
 	})
-	mux.HandleFunc("GET /api/snapshot", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(src.Snapshot())
+		json.NewEncoder(w).Encode(snapshot.BuildOverview(src.Snapshot()))
 	})
 	return mux
 }
