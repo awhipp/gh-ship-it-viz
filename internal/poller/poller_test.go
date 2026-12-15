@@ -3,6 +3,8 @@ package poller
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -13,11 +15,14 @@ import (
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 )
 
-const searchJSON = `[
-  {"repository":{"nameWithOwner":"octocat/tools"},"title":"[flow-b] Map"},
-  {"repository":{"nameWithOwner":"acme/api"},"title":"[flow-a] Map"},
-  {"repository":{"nameWithOwner":"acme/api"},"title":"no slug here"}
-]`
+// searchJSON is the recorded search output shared with the discovery tests.
+var searchJSON = func() string {
+	body, err := os.ReadFile(filepath.Join("..", "discovery", "testdata", "search_poll.json"))
+	if err != nil {
+		panic(err)
+	}
+	return string(body)
+}()
 
 // fakeClock is a fake Now and Wait. Each Wait advances it and stops Run after stopAfter waits.
 type fakeClock struct {

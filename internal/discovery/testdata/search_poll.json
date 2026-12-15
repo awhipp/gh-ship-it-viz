@@ -1,0 +1,5 @@
+[
+  {"repository":{"nameWithOwner":"octocat/tools"},"number":5,"title":"[flow-b] Map","url":"https://github.com/octocat/tools/issues/5","state":"OPEN","updatedAt":"2026-01-04T00:00:00Z"},
+  {"repository":{"nameWithOwner":"acme/api"},"number":7,"title":"[flow-a] Map","url":"https://github.com/acme/api/issues/7","state":"OPEN","updatedAt":"2026-01-02T00:00:00Z"},
+  {"repository":{"nameWithOwner":"acme/api"},"number":8,"title":"no slug here","url":"https://github.com/acme/api/issues/8","state":"OPEN","updatedAt":"2026-01-05T00:00:00Z"}
+]

@@ -8,7 +8,7 @@ const StatePending = "pending"
 // StateReady is served once a poll has completed without error.
 const StateReady = "ready"
 
-// Flow is one flow key. Stage and artifacts arrive in a later slice.
+// Flow is one flow key; it carries no stage or artifact data.
 type Flow struct {
 	Repository string `json:"repository"`
 	Slug       string `json:"slug"`
