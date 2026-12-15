@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/discovery"
@@ -30,6 +31,8 @@ type Poller struct {
 	cache *flowCache
 	mu    sync.Mutex
 	snap  snapshot.Snapshot
+	// rateLimitStreak counts consecutive rate-limited polls. Only Run touches it.
+	rateLimitStreak int
 }
 
 // New returns a Poller that serves the pending snapshot until its first poll completes.
@@ -56,8 +59,13 @@ func (p *Poller) Snapshot() snapshot.Snapshot {
 func (p *Poller) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		start := p.cfg.Now()
-		p.poll(ctx)
+		limited := p.poll(ctx)
 		next := nextStart(start, p.cfg.Now(), p.cfg.Interval)
+		if limited {
+			next = p.nextAfterRateLimit(ctx)
+		} else {
+			p.rateLimitStreak = 0
+		}
 		p.mu.Lock()
 		p.snap.NextPollAt = &next
 		p.mu.Unlock()
@@ -90,8 +98,9 @@ type readOutcome struct {
 // poll runs discovery, reads flows that need a reread through a bounded worker pool, and
 // publishes one snapshot. A discovery failure keeps the previous snapshot and sets the banner;
 // a flow read failure preserves previous flow data (or discovered links on a first read) with
-// readError set and continues.
-func (p *Poller) poll(ctx context.Context) {
+// readError set and continues. A rate-limit error stops new reads, publishes the partial
+// snapshot with a rate-limit banner, and makes poll return true.
+func (p *Poller) poll(ctx context.Context) bool {
 	owners, err := discovery.Owners(ctx, p.cfg.Runner, p.cfg.Login)
 	var found discovery.Result
 	if err == nil {
@@ -103,7 +112,8 @@ func (p *Poller) poll(ctx context.Context) {
 		defer p.mu.Unlock()
 		p.snap.PollCompletedAt = &completed
 		p.snap.Banner = err.Error()
-		return
+		p.snap.BannerKind = bannerKind(err)
+		return isRateLimit(err)
 	}
 
 	p.cache.prune(found.Keys)
@@ -119,13 +129,20 @@ func (p *Poller) poll(ctx context.Context) {
 	if len(jobs) > 0 {
 		sem := make(chan struct{}, maxConcurrentReads)
 		var wg sync.WaitGroup
+		var stopped atomic.Bool
 		for _, job := range jobs {
 			sem <- struct{}{}
 			wg.Add(1)
 			go func(j readJob) {
 				defer wg.Done()
 				defer func() { <-sem }()
+				if stopped.Load() {
+					return
+				}
 				res, readErr := flow.Read(ctx, p.cfg.Runner, j.key.Repository, j.key.Slug)
+				if isRateLimit(readErr) {
+					stopped.Store(true)
+				}
 				outcomes[j.index] = readOutcome{ran: true, res: res, err: readErr}
 			}(job)
 		}
@@ -135,26 +152,31 @@ func (p *Poller) poll(ctx context.Context) {
 	warnings := append([]string{}, found.Warnings...)
 	flows := make([]snapshot.Flow, 0, len(found.Keys))
 	repos := []string{}
+	var limitErr error
 	for i, k := range found.Keys {
 		if len(repos) == 0 || repos[len(repos)-1] != k.Repository {
 			repos = append(repos, k.Repository)
 		}
-		if !outcomes[i].ran {
+		o := outcomes[i]
+		if isRateLimit(o.err) && limitErr == nil {
+			limitErr = o.err
+		}
+		if !o.ran || isRateLimit(o.err) {
 			if cached, cachedWarnings, ok := p.cache.get(k); ok {
 				warnings = append(warnings, cachedWarnings...)
 				flows = append(flows, cached)
-				continue
 			}
+			continue
 		}
-		if outcomes[i].err != nil {
-			f, cachedWarnings := p.cache.recordError(k, found.Issues[k], outcomes[i].err)
+		if o.err != nil {
+			f, cachedWarnings := p.cache.recordError(k, found.Issues[k], o.err)
 			warnings = append(warnings, cachedWarnings...)
 			flows = append(flows, f)
 			continue
 		}
-		f := flowToSnapshot(k, outcomes[i].res)
-		p.cache.put(k, found.Issues[k], f, outcomes[i].res.Warnings)
-		warnings = append(warnings, outcomes[i].res.Warnings...)
+		f := flowToSnapshot(k, o.res)
+		p.cache.put(k, found.Issues[k], f, o.res.Warnings)
+		warnings = append(warnings, o.res.Warnings...)
 		flows = append(flows, f)
 	}
 
@@ -164,10 +186,16 @@ func (p *Poller) poll(ctx context.Context) {
 	p.snap.PollCompletedAt = &completed
 	p.snap.State = snapshot.StateReady
 	p.snap.Banner = ""
+	p.snap.BannerKind = ""
+	if limitErr != nil {
+		p.snap.Banner = limitErr.Error()
+		p.snap.BannerKind = bannerKind(limitErr)
+	}
 	p.snap.Owners = owners
 	p.snap.Warnings = warnings
 	p.snap.Flows = flows
 	p.snap.Repositories = repos
+	return limitErr != nil
 }
 
 func flowToSnapshot(k discovery.Key, res flow.Result) snapshot.Flow {

@@ -8,6 +8,9 @@ const StatePending = "pending"
 // StateReady is served once a poll has completed without error.
 const StateReady = "ready"
 
+// BannerRateLimit marks a banner raised by a GitHub rate-limit error; nextPollAt gives the retry time.
+const BannerRateLimit = "rate-limit"
+
 // Artifact kinds used to group flow links in the snapshot and UI.
 const (
 	KindMap      = "map"
@@ -83,6 +86,7 @@ type Snapshot struct {
 	Repositories    []string   `json:"repositories"`
 	Warnings        []string   `json:"warnings"`
 	Banner          string     `json:"banner"`
+	BannerKind      string     `json:"bannerKind"`
 	Flows           []Flow     `json:"flows"`
 }
 

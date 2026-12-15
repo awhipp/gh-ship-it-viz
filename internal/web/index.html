@@ -199,7 +199,11 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     loading.hidden = s.state === "ready";
 
     notices.replaceChildren();
-    if (s.banner) notices.append(el("div", s.banner, "notice"));
+    if (s.bannerKind === "rate-limit") {
+      notices.append(el("div", "GitHub rate limit reached: " + s.banner + ". Next poll " + clock(s.nextPollAt) + ".", "notice"));
+    } else if (s.banner) {
+      notices.append(el("div", s.banner, "notice"));
+    }
     (s.warnings || []).forEach(function (w) { notices.append(el("div", w, "notice")); });
 
     times.textContent = s.pollCompletedAt

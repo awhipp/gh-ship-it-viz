@@ -2,7 +2,9 @@ package poller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -65,6 +67,8 @@ type fakeRunner struct {
 	flowErrSlug        string
 	flowErr            error
 	truncateRepo       string
+	rateLimitJSON      string
+	rateLimitFails     bool
 	inFlight           atomic.Int32
 	maxDiscoveryFlight atomic.Int32
 }
@@ -94,6 +98,12 @@ func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, er
 	case "api":
 		if f.clock != nil {
 			f.clock.now = f.clock.now.Add(f.cost)
+		}
+		if args[1] == "rate_limit" {
+			if f.rateLimitFails {
+				return ghrunner.Result{Stderr: []byte("HTTP 500"), ExitCode: 1}, nil
+			}
+			return ghrunner.Result{Stdout: []byte(f.rateLimitJSON)}, nil
 		}
 		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
 	case "search":
@@ -425,6 +435,137 @@ func TestPollPropagatesFlowTruncationWarning(t *testing.T) {
 		if !strings.Contains(got.Warnings[0], want) {
 			t.Errorf("warning %q does not name %q", got.Warnings[0], want)
 		}
+	}
+}
+
+// gatedReadRunner serves nine flows. The read for f1 fails with a rate-limit error only after
+// seven other reads have started, so the first eight reads fill the pool.
+type gatedReadRunner struct {
+	started chan struct{}
+	gate    chan struct{}
+	others  atomic.Int32
+}
+
+func (g *gatedReadRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
+	switch args[0] {
+	case "api":
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	case "search":
+		if argValue(args, "--label") == "ship-it:spec" {
+			return ghrunner.Result{Stdout: []byte("[]")}, nil
+		}
+		items := make([]map[string]any, 0, 9)
+		for i := 1; i <= 9; i++ {
+			items = append(items, map[string]any{
+				"repository": map[string]string{"nameWithOwner": "acme/api"},
+				"number":     i,
+				"title":      fmt.Sprintf("[f%d] Map", i),
+				"url":        fmt.Sprintf("https://github.com/acme/api/issues/%d", i),
+				"state":      "OPEN",
+				"updatedAt":  "2026-01-01T00:00:00Z",
+			})
+		}
+		body, err := json.Marshal(items)
+		if err != nil {
+			return ghrunner.Result{}, err
+		}
+		return ghrunner.Result{Stdout: body}, nil
+	case "issue":
+		if strings.HasPrefix(argValue(args, "--search"), "[f1] ") {
+			<-g.started
+			close(g.gate)
+			return ghrunner.Result{Stderr: []byte("API rate limit exceeded"), ExitCode: 1}, nil
+		}
+		if g.others.Add(1) == 7 {
+			close(g.started)
+		}
+		<-g.gate
+		return ghrunner.Result{Stdout: []byte("[]")}, nil
+	}
+	return ghrunner.Result{}, errors.New("unexpected gh command")
+}
+
+func TestPollStopsNewReadsAfterRateLimit(t *testing.T) {
+	r := &gatedReadRunner{started: make(chan struct{}), gate: make(chan struct{})}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+
+	if !p.poll(context.Background()) {
+		t.Fatal("poll() = false, want a rate-limited poll")
+	}
+
+	got := p.Snapshot()
+	if got.BannerKind != snapshot.BannerRateLimit || !strings.Contains(got.Banner, "rate limit") {
+		t.Errorf("banner = %q kind %q, want rate-limit banner", got.Banner, got.BannerKind)
+	}
+	published := map[string]bool{}
+	for _, f := range got.Flows {
+		published[f.Key] = true
+	}
+	for i := 2; i <= 8; i++ {
+		if key := fmt.Sprintf("acme/api/f%d", i); !published[key] {
+			t.Errorf("in-flight flow %s missing from snapshot", key)
+		}
+	}
+	if published["acme/api/f1"] {
+		t.Errorf("rate-limited flow acme/api/f1 published without cached data")
+	}
+}
+
+func TestPollRateLimitKeepsCachedFlowData(t *testing.T) {
+	r := &fakeRunner{}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	p.poll(context.Background())
+	before := p.Snapshot()
+
+	r.flowErrRepo, r.flowErrSlug = "acme/api", "flow-a"
+	r.flowErr = errors.New("gh issue list: API rate limit exceeded")
+	if !p.poll(context.Background()) {
+		t.Fatal("poll() = false, want a rate-limited poll")
+	}
+
+	got := p.Snapshot()
+	if len(got.Flows) != len(before.Flows) {
+		t.Fatalf("flows len = %d, want %d", len(got.Flows), len(before.Flows))
+	}
+	fa := got.Flows[0]
+	if fa.Key != "acme/api/flow-a" || fa.ReadError != "" || fa.Stage == nil || !reflect.DeepEqual(fa, before.Flows[0]) {
+		t.Errorf("flow 0 = %+v, want its last good data kept", fa)
+	}
+}
+
+func TestPollRateLimitOmitsUnreadFlow(t *testing.T) {
+	r := &fakeRunner{
+		flowErrRepo: "acme/api",
+		flowErrSlug: "flow-a",
+		flowErr:     errors.New("gh issue list: API rate limit exceeded"),
+	}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+
+	p.poll(context.Background())
+
+	got := p.Snapshot()
+	if len(got.Flows) != 1 || got.Flows[0].Key != "octocat/tools/flow-b" {
+		t.Errorf("flows = %+v, want only octocat/tools/flow-b", got.Flows)
+	}
+}
+
+func TestDiscoveryRateLimitKeepsPreviousSnapshot(t *testing.T) {
+	r := &fakeRunner{}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	p.poll(context.Background())
+	before := p.Snapshot()
+
+	r.searchErr = errors.New("gh search issues: HTTP 429")
+	if !p.poll(context.Background()) {
+		t.Fatal("poll() = false, want a rate-limited poll")
+	}
+
+	got := p.Snapshot()
+	if !reflect.DeepEqual(got.Flows, before.Flows) {
+		t.Errorf("flows changed on a rate-limited discovery")
+	}
+	if got.BannerKind != snapshot.BannerRateLimit {
+		t.Errorf("bannerKind = %q, want %q", got.BannerKind, snapshot.BannerRateLimit)
 	}
 }
 
