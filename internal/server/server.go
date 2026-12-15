@@ -37,7 +37,13 @@ func Handler(src Source) http.Handler {
 	mux.HandleFunc("GET /repos/{owner}/{repo}", page)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/flows/{slug}", page)
 	mux.HandleFunc("GET /vendor/dagre/{file}", func(w http.ResponseWriter, r *http.Request) {
-		body, err := fs.ReadFile(web.Vendor, "vendor/dagre/"+r.PathValue("file"))
+		// Only the browser build is served; the LICENSE and legal notice stay embedded.
+		file := r.PathValue("file")
+		if file != "dagre.min.js" {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := fs.ReadFile(web.Vendor, "vendor/dagre/"+file)
 		if err != nil {
 			http.NotFound(w, r)
 			return

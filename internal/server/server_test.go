@@ -356,6 +356,17 @@ func TestVendorDagreUnknownFileIsNotFound(t *testing.T) {
 	}
 }
 
+func TestVendorDagreDoesNotServePackageFiles(t *testing.T) {
+	for _, name := range []string{"LICENSE", "dagre.min.js.LEGAL.txt"} {
+		rec := httptest.NewRecorder()
+		Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/"+name, nil))
+
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET /vendor/dagre/%s status = %d, want 404", name, rec.Code)
+		}
+	}
+}
+
 func TestVendorDagreKeepsPackageLicense(t *testing.T) {
 	if _, err := fs.Stat(web.Vendor, "vendor/dagre/LICENSE"); err != nil {
 		t.Errorf("vendored package has no LICENSE: %v", err)
