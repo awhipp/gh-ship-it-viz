@@ -42,20 +42,36 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	return cfg, nil
 }
 
+// checkLogin returns the authenticated login, or the gh error when no login is active.
+func checkLogin(ctx context.Context, runner ghrunner.Runner) (string, error) {
+	res, err := runner.Run(ctx, "api", "user", "--jq", ".login")
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("gh api user failed: %s", strings.TrimSpace(string(res.Stderr)))
+	}
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(res.Stdout)), nil
+}
+
+// session carries the login for the poller, which receives it in the next slice.
+type session struct {
+	login string
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, runner ghrunner.Runner, open func(string) error) int {
 	cfg, err := parseArgs(args, stderr)
 	if err != nil {
 		return 2
 	}
 
-	res, err := runner.Run(ctx, "api", "user", "--jq", ".login")
-	if err == nil && res.ExitCode != 0 {
-		err = fmt.Errorf("gh api user failed: %s", strings.TrimSpace(string(res.Stderr)))
-	}
+	login, err := checkLogin(ctx, runner)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	sess := session{login: login}
+	_ = sess
 
 	ln, err := server.Listen()
 	if err != nil {

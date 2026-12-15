@@ -66,6 +66,19 @@ func TestRunRejectsIntervalBelowFloorBeforeGH(t *testing.T) {
 	}
 }
 
+func TestCheckLoginReturnsTrimmedLogin(t *testing.T) {
+	runner := &fakeRunner{res: ghrunner.Result{Stdout: []byte("octocat\n")}}
+
+	login, err := checkLogin(canceledCtx(), runner)
+
+	if err != nil {
+		t.Fatalf("checkLogin: %v", err)
+	}
+	if login != "octocat" {
+		t.Errorf("login = %q, want %q", login, "octocat")
+	}
+}
+
 func TestRunExitsOnLoginFailure(t *testing.T) {
 	runner := &fakeRunner{res: ghrunner.Result{ExitCode: 1, Stderr: []byte("To get started, run: gh auth login")}}
 	var stderr bytes.Buffer
