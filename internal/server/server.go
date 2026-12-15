@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os/exec"
@@ -35,6 +36,15 @@ func Handler(src Source) http.Handler {
 	mux.HandleFunc("GET /{$}", page)
 	mux.HandleFunc("GET /repos/{owner}/{repo}", page)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/flows/{slug}", page)
+	mux.HandleFunc("GET /vendor/dagre/{file}", func(w http.ResponseWriter, r *http.Request) {
+		body, err := fs.ReadFile(web.Vendor, "vendor/dagre/"+r.PathValue("file"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write(body)
+	})
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(snapshot.BuildOverview(src.Snapshot()))

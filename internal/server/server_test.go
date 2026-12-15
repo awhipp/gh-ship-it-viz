@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -323,5 +325,39 @@ func TestFlowAPIUnknownFlowIsPendingBeforeFirstPoll(t *testing.T) {
 	}
 	if got.State != snapshot.StatePending {
 		t.Errorf("state = %q, want %q", got.State, snapshot.StatePending)
+	}
+}
+
+func TestVendorDagreServesBrowserBuildAsJavaScript(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/dagre.min.js", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
+		t.Errorf("Content-Type = %q, want text/javascript", ct)
+	}
+	want, err := fs.ReadFile(web.Vendor, "vendor/dagre/dagre.min.js")
+	if err != nil {
+		t.Fatalf("read vendored file: %v", err)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), want) {
+		t.Errorf("body does not match the vendored file")
+	}
+}
+
+func TestVendorDagreUnknownFileIsNotFound(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/missing.js", nil))
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rec.Code)
+	}
+}
+
+func TestVendorDagreKeepsPackageLicense(t *testing.T) {
+	if _, err := fs.Stat(web.Vendor, "vendor/dagre/LICENSE"); err != nil {
+		t.Errorf("vendored package has no LICENSE: %v", err)
 	}
 }

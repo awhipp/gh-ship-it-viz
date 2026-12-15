@@ -25,6 +25,22 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 .card:hover { border-color: #0969da; }
 .card-title { color: #0969da; font-weight: 600; }
 .badge { display: inline-block; font-size: .8rem; border: 1px solid #d0d7de; border-radius: 10px; padding: 0 .4rem; margin-right: .3rem; }
+:root { --diagram-bg: #ffffff; --diagram-node: #f6f8fa; --diagram-muted: #d0d7de; --diagram-text: #1f2328; --diagram-line: #59636e; --diagram-blocked: #cf222e; --diagram-frontier: #0969da; }
+@media (prefers-color-scheme: dark) {
+  :root { --diagram-bg: #0d1117; --diagram-node: #161b22; --diagram-muted: #30363d; --diagram-text: #e6edf3; --diagram-line: #8b949e; --diagram-blocked: #ff7b72; --diagram-frontier: #58a6ff; }
+}
+.stage-band { font-weight: 600; margin: .8rem 0 .4rem; }
+.diagram { background: var(--diagram-bg); border: 1px solid #d0d7de; border-radius: 6px; padding: .5rem; margin-bottom: .8rem; overflow: auto; }
+.diagram svg { display: block; max-width: 100%; height: auto; }
+.diagram .empty { color: var(--diagram-line); }
+.diagram-node rect { fill: var(--diagram-node); stroke: var(--diagram-line); stroke-width: 1.5; }
+.diagram-node text { fill: var(--diagram-text); font-size: 13px; font-family: system-ui, sans-serif; }
+.diagram-node.closed rect, .diagram-node.external rect { fill: var(--diagram-muted); }
+.diagram-node.external rect { stroke-dasharray: 6 4; }
+.diagram-node.blocked rect { stroke: var(--diagram-blocked); stroke-width: 2.5; }
+.diagram-node.frontier rect { stroke: var(--diagram-frontier); stroke-width: 4; }
+.diagram-edge { fill: none; stroke: var(--diagram-line); stroke-width: 1.5; }
+.diagram-arrow { fill: var(--diagram-line); }
 </style>
 </head>
 <body>
@@ -33,8 +49,11 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
 <div id="notices"></div>
 <p id="times" class="meta"></p>
 <div id="totals"></div>
+<p id="stage-band" class="stage-band"></p>
+<div id="diagram" class="diagram"></div>
 <div id="repos"></div>
 <footer id="footer"></footer>
+<script src="/vendor/dagre/dagre.min.js"></script>
 <script>
 (function () {
   var refreshMs = 60000;
@@ -50,6 +69,10 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
   var repos = document.getElementById("repos");
   var footer = document.getElementById("footer");
   var crumbs = document.getElementById("crumbs");
+  var stageBand = document.getElementById("stage-band");
+  var diagram = document.getElementById("diagram");
+  var svgNS = "http://www.w3.org/2000/svg";
+  var nodeHeight = 52;
 
   function el(tag, text, cls) {
     var n = document.createElement(tag);
@@ -194,11 +217,75 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     });
   }
 
+  function svgEl(tag, attrs) {
+    var n = document.createElementNS(svgNS, tag);
+    Object.keys(attrs).forEach(function (k) { n.setAttribute(k, attrs[k]); });
+    return n;
+  }
+
+  function drawFlow(graph) {
+    diagram.replaceChildren();
+    if (graph.nodes.length === 0) {
+      diagram.append(el("p", "No issues in this flow.", "empty"));
+      return;
+    }
+
+    var g = new dagre.graphlib.Graph();
+    g.setGraph({ rankdir: "LR", nodesep: 24, ranksep: 60, marginx: 12, marginy: 12 });
+    g.setDefaultEdgeLabel(function () { return {}; });
+    graph.nodes.forEach(function (n) {
+      var width = Math.max(160, ("#" + n.number + " " + n.title).length * 7.5 + 24);
+      g.setNode(String(n.number), { width: width, height: nodeHeight });
+    });
+    graph.edges.forEach(function (e) { g.setEdge(String(e.from), String(e.to)); });
+    dagre.layout(g);
+
+    var size = g.graph();
+    var svg = svgEl("svg", { width: size.width, height: size.height, viewBox: "0 0 " + size.width + " " + size.height, role: "img", "aria-label": "Flow diagram" });
+    var defs = svgEl("defs", {});
+    var marker = svgEl("marker", { id: "diagram-arrow", viewBox: "0 0 10 10", refX: 10, refY: 5, markerWidth: 8, markerHeight: 8, orient: "auto" });
+    marker.append(svgEl("path", { d: "M0,0 L10,5 L0,10 z", class: "diagram-arrow" }));
+    defs.append(marker);
+    svg.append(defs);
+
+    g.edges().forEach(function (e) {
+      var d = g.edge(e).points.map(function (p, i) { return (i ? "L" : "M") + p.x + "," + p.y; }).join(" ");
+      svg.append(svgEl("path", { d: d, class: "diagram-edge", "marker-end": "url(#diagram-arrow)" }));
+    });
+
+    graph.nodes.forEach(function (n) {
+      var node = g.node(String(n.number));
+      var classes = ["diagram-node"];
+      if (n.mark) classes.push(n.mark);
+      if (n.external) classes.push("external");
+      if (n.frontier) classes.push("frontier");
+      var link = svgEl("a", {
+        class: classes.join(" "),
+        href: n.url,
+        target: "_blank",
+        rel: "noopener",
+        transform: "translate(" + (node.x - node.width / 2) + "," + (node.y - node.height / 2) + ")"
+      });
+      var box = svgEl("rect", { width: node.width, height: node.height, rx: 4 });
+      var title = svgEl("text", { x: 10, y: 22 });
+      title.textContent = "#" + n.number + " " + n.title;
+      var marks = [n.external ? "external" : n.mark, n.frontier ? "frontier" : null].filter(Boolean);
+      var state = svgEl("text", { x: 10, y: 40 });
+      state.textContent = marks.join(", ");
+      link.append(box, title, state);
+      svg.append(link);
+    });
+
+    diagram.append(svg);
+  }
+
   function renderFlowView(repo, slug, f) {
     renderHeader(f);
     setCrumbs(repo, slug);
     totals.replaceChildren();
     repos.replaceChildren();
+    stageBand.textContent = "";
+    diagram.replaceChildren();
     if (f.readError) notices.append(el("div", f.readError, "notice"));
     if (f.state !== "ready") return;
 
@@ -211,6 +298,8 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
       counter("open blockers", t.openBlockers.length)
     );
     totals.append(counters);
+    stageBand.textContent = "Stage: " + (f.stage || "Unknown");
+    drawFlow(f.graph);
     repos.append(el("h1", slug), el("div", "Repository: " + repo, "meta"));
 
     var section = el("section", null, "stage-group");
@@ -236,6 +325,8 @@ footer { margin-top: 2rem; color: #59636e; font-size: .85rem; }
     notices.replaceChildren();
     times.textContent = "";
     totals.replaceChildren();
+    stageBand.textContent = "";
+    diagram.replaceChildren();
     var home = el("a", "Back to overview");
     home.href = "/";
     var what = slug ? "Flow not found: " + repo + "/" + slug + "." : "Repository not found: " + repo + ".";
