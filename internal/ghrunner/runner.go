@@ -200,7 +200,8 @@ func fieldValue(args []string, i int) (val string, typed bool, next int, matched
 		}
 		return args[i+1], false, i + 1, true, true
 	case strings.HasPrefix(a, "-f"):
-		return strings.TrimPrefix(a, "-f"), false, i, true, true
+		v := strings.TrimPrefix(strings.TrimPrefix(a, "-f"), "=")
+		return v, false, i, true, v != ""
 	case strings.HasPrefix(a, "--raw-field="):
 		v := strings.TrimPrefix(a, "--raw-field=")
 		return v, false, i, true, v != ""
@@ -210,7 +211,8 @@ func fieldValue(args []string, i int) (val string, typed bool, next int, matched
 		}
 		return args[i+1], true, i + 1, true, true
 	case strings.HasPrefix(a, "-F"):
-		return strings.TrimPrefix(a, "-F"), true, i, true, true
+		v := strings.TrimPrefix(strings.TrimPrefix(a, "-F"), "=")
+		return v, true, i, true, v != ""
 	case strings.HasPrefix(a, "--field="):
 		v := strings.TrimPrefix(a, "--field=")
 		return v, true, i, true, v != ""
