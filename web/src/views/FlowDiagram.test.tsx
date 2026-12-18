@@ -49,4 +49,17 @@ describe("FlowDiagram", () => {
 
     expect(layout).toHaveBeenCalledTimes(2);
   });
+
+  it("renders closed arrowheads without inline stroke or fill styles", () => {
+    const { container } = render(<FlowDiagram graph={flowFixture().graph} />);
+
+    const arrowheads = container.querySelectorAll<SVGPolylineElement>(
+      ".react-flow__arrowhead polyline.arrowclosed",
+    );
+    expect(arrowheads.length).toBeGreaterThan(0);
+    for (const arrowhead of arrowheads) {
+      expect(arrowhead.style.stroke).toBe("");
+      expect(arrowhead.style.fill).toBe("");
+    }
+  });
 });

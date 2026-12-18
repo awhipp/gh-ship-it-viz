@@ -31,6 +31,7 @@ export const FlowDiagram = memo(function FlowDiagram({ graph }: { graph: Graph }
         nodesDraggable={false}
         nodesConnectable={false}
         elementsSelectable={false}
+        defaultMarkerColor={null}
         onNodeClick={(_, node) => window.open(node.data.url, "_blank", "noopener")}
       />
     </div>

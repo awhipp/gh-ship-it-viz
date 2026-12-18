@@ -32,6 +32,7 @@ function jsonResponse(body: unknown, status = 200) {
 
 describe("RepoView", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -105,6 +106,19 @@ describe("RepoView", () => {
     renderView(newClient());
 
     expect(await screen.findByText("acme/widgets was not found.")).toBeInTheDocument();
+  });
+
+  it("stops polling a repository that is not found", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse({ error: "not found" }, 404));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderView(newClient());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("shows a skeleton while the repo document is pending", async () => {

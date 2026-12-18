@@ -117,9 +117,11 @@ body {
 }
 
 .react-flow {
+  color-scheme: inherit;
   --xy-background-color: var(--background);
   --xy-handle-background-color: var(--diagram-line);
   --xy-handle-border-color: var(--diagram-node);
+  --xy-edge-stroke: var(--diagram-line);
   --xy-edge-label-background-color: var(--background);
   --xy-edge-label-color: var(--diagram-text);
   --xy-attribution-background-color: transparent;

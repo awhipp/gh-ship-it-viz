@@ -14,7 +14,8 @@ export function useRepo(owner: string, repo: string) {
   return useQuery({
     queryKey: ["repo", owner, repo],
     queryFn: () => getJson<RepoDocument>(`/api/repos/${owner}/${repo}`),
-    refetchInterval: (query) => repoRefetchInterval(query.state.data),
+    refetchInterval: (query) =>
+      isNotFound(query.state.error) ? false : repoRefetchInterval(query.state.data),
     // A missing repository is final, so retrying would only delay the not-found page.
     retry: (failureCount, error) => !isNotFound(error) && failureCount < 3,
   });
