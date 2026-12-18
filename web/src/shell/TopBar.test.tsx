@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { TopBar } from "./TopBar";
@@ -21,20 +21,22 @@ function renderBar(client: QueryClient, path = "/") {
 
 describe("TopBar", () => {
   afterEach(() => {
-    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it("shows the product name, the breadcrumb, and the poll status", () => {
+  it("shows the product name, the breadcrumb, and the last updated timestamp", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const overview = overviewFixture();
     const client = new QueryClient();
-    client.setQueryData(["overview"], overviewFixture());
+    client.setQueryData(["overview"], overview);
 
     renderBar(client);
 
     expect(screen.getByText("gh-ship-it-viz")).toBeInTheDocument();
     expect(screen.getByText("Overview")).toBeInTheDocument();
-    expect(screen.getByText("Updated 0s ago · next in 30s")).toBeInTheDocument();
+    expect(
+      screen.getByText(`Last updated ${new Date(overview.pollCompletedAt!).toLocaleTimeString()}`),
+    ).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Theme" })).toBeInTheDocument();
   });
 
@@ -82,17 +84,13 @@ describe("TopBar", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("ticks the poll status every second", () => {
-    vi.useFakeTimers();
+  it("shows Connecting before the first poll completes", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const client = new QueryClient();
-    client.setQueryData(["overview"], overviewFixture());
+    client.setQueryData(["overview"], overviewFixture({ state: "pending", pollCompletedAt: null }));
 
     renderBar(client);
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
 
-    expect(screen.getByText("Updated 3s ago · next in 27s")).toBeInTheDocument();
+    expect(screen.getByText("Connecting")).toBeInTheDocument();
   });
 });

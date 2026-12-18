@@ -1,14 +1,12 @@
 import { Link, useParams } from "react-router";
-import { overviewRefetchInterval, useOverview } from "../api/overview";
-import type { Overview } from "../api/types";
+import { useOverview } from "../api/overview";
+import { clock } from "../views/format";
 import { AboutPopover } from "./AboutPopover";
 import { ThemeToggle } from "../theme/ThemeToggle";
-import { useNow } from "./useNow";
 
 export function TopBar() {
-  const { data, dataUpdatedAt } = useOverview();
+  const { data } = useOverview();
   const { owner, repo, slug } = useParams();
-  const now = useNow(1000);
 
   return (
     <header className="flex items-center justify-between gap-4 border-b border-border px-4 py-2">
@@ -35,18 +33,13 @@ export function TopBar() {
         </nav>
       </div>
       <div className="flex items-center gap-4">
-        <span className="text-sm text-muted-foreground">{pollStatus(data, dataUpdatedAt, now)}</span>
+        <span className="text-xs text-muted-foreground">
+          {data?.pollCompletedAt ? `Last updated ${clock(data.pollCompletedAt)}` : "Connecting"}
+        </span>
         <AboutPopover owners={data?.owners ?? []} />
         <ThemeToggle />
       </div>
     </header>
   );
-}
-
-function pollStatus(data: Overview | undefined, updatedAt: number, now: number): string {
-  if (!data) return "Connecting";
-  const agoSeconds = Math.max(0, Math.floor((now - updatedAt) / 1000));
-  const nextSeconds = Math.max(0, Math.ceil((updatedAt + overviewRefetchInterval(data) - now) / 1000));
-  return `Updated ${agoSeconds}s ago · next in ${nextSeconds}s`;
 }
 
