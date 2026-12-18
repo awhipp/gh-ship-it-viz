@@ -1,0 +1,137 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #1f2328;
+  --card: #f6f8fa;
+  --card-foreground: #1f2328;
+  --primary: #1f2328;
+  --primary-foreground: #ffffff;
+  --muted: #eaeef2;
+  --muted-foreground: #59636e;
+  --border: #d1d9e0;
+  --warning: #fff8c5;
+  --warning-foreground: #4d2d00;
+  --warning-border: #d4a72c;
+  --info: #ddf4ff;
+  --info-foreground: #0a3069;
+  --info-border: #54aeff;
+  --diagram-node: #f6f8fa;
+  --diagram-muted: #d0d7de;
+  --diagram-text: #1f2328;
+  --diagram-line: #59636e;
+  --diagram-blocked: #cf222e;
+  --diagram-frontier: #0969da;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #0d1117;
+  --foreground: #e6edf3;
+  --card: #161b22;
+  --card-foreground: #e6edf3;
+  --primary: #e6edf3;
+  --primary-foreground: #0d1117;
+  --muted: #21262d;
+  --muted-foreground: #8b949e;
+  --border: #30363d;
+  --warning: #342407;
+  --warning-foreground: #f2cc60;
+  --warning-border: #9e6a03;
+  --info: #0c2d6b;
+  --info-foreground: #79c0ff;
+  --info-border: #1f6feb;
+  --diagram-node: #161b22;
+  --diagram-muted: #21262d;
+  --diagram-text: #e6edf3;
+  --diagram-line: #8b949e;
+  --diagram-blocked: #f85149;
+  --diagram-frontier: #58a6ff;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-warning-border: var(--warning-border);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-info-border: var(--info-border);
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: system-ui, sans-serif;
+}
+
+.diagram-node {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 6px 10px;
+  border: 1.5px solid var(--diagram-line);
+  border-radius: 4px;
+  background: var(--diagram-node);
+  color: var(--diagram-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.diagram-node p {
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.diagram-node.closed,
+.diagram-node.external {
+  background: var(--diagram-muted);
+}
+
+.diagram-node.external {
+  border-style: dashed;
+}
+
+.diagram-node.blocked {
+  border: 2.5px solid var(--diagram-blocked);
+}
+
+.diagram-node.frontier {
+  border: 4px solid var(--diagram-frontier);
+}
+
+.react-flow__edge-path {
+  stroke: var(--diagram-line);
+  stroke-width: 1.5;
+}
+
+.react-flow {
+  color-scheme: inherit;
+  --xy-background-color: var(--background);
+  --xy-handle-background-color: var(--diagram-line);
+  --xy-handle-border-color: var(--diagram-node);
+  --xy-edge-stroke: var(--diagram-line);
+  --xy-edge-label-background-color: var(--background);
+  --xy-edge-label-color: var(--diagram-text);
+  --xy-attribution-background-color: transparent;
+}
+
+.react-flow__attribution a {
+  color: var(--muted-foreground);
+}
+
+.react-flow__arrowhead polyline {
+  stroke: var(--diagram-line);
+  fill: var(--diagram-line);
+}

@@ -1,18 +1,16 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
-	"github.com/awhipp/gh-ship-it-viz/internal/web"
 )
 
 func TestListenBindsLoopback(t *testing.T) {
@@ -34,27 +32,83 @@ func TestListenBindsLoopback(t *testing.T) {
 	}
 }
 
-func TestRootServesEmbeddedPage(t *testing.T) {
-	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+const appShell = `<!doctype html><div id="root"></div>`
 
+var testUI = fstest.MapFS{
+	"index.html":           {Data: []byte(appShell)},
+	"assets/app-abc123.js": {Data: []byte("console.log('app')")},
+}
+
+func assertAppShell(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("Content-Type = %q, want text/html", ct)
 	}
-	if rec.Body.String() != string(web.Page) {
-		t.Errorf("body does not match the embedded page")
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("Cache-Control = %q, want no-cache", cc)
 	}
-	if !strings.Contains(rec.Body.String(), "Loading") {
-		t.Errorf("page has no loading state")
+	if rec.Body.String() != appShell {
+		t.Errorf("body = %q, want the app shell", rec.Body.String())
+	}
+}
+
+func TestRootServesAppShell(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+	assertAppShell(t, rec)
+}
+
+func TestLevelRoutesWithoutBuildServePlaceholder(t *testing.T) {
+	for _, path := range []string{"/", "/repos/acme/api", "/repos/acme/api/flows/flow-a"} {
+		rec := httptest.NewRecorder()
+		Handler(staticSource{}, fstest.MapFS{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want 200", path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "npm --prefix web run build") {
+			t.Errorf("GET %s placeholder does not explain the UI build", path)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Errorf("GET %s Cache-Control = %q, want no-cache", path, cc)
+		}
+	}
+}
+
+func TestAssetServesHashedFileImmutable(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app-abc123.js", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct == "" {
+		t.Errorf("Content-Type is empty, want a type for the asset")
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=31536000, immutable" {
+		t.Errorf("Cache-Control = %q, want immutable", cc)
+	}
+	if rec.Body.String() != "console.log('app')" {
+		t.Errorf("body does not match the embedded asset")
+	}
+}
+
+func TestAssetUnknownFileIsNotFound(t *testing.T) {
+	rec := httptest.NewRecorder()
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
+
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
 
 func TestOverviewPendingBeforeFirstPoll(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -70,7 +124,7 @@ func TestOverviewPendingBeforeFirstPoll(t *testing.T) {
 
 func TestSnapshotRouteIsRemoved(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -131,7 +185,7 @@ func TestOverviewReadyEncodesEnvelopeAndSummaries(t *testing.T) {
 	}}
 
 	rec := httptest.NewRecorder()
-	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -191,11 +245,9 @@ func TestBrowserCommand(t *testing.T) {
 
 func TestRepoPageServesEmbeddedPageAtRepoPath(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api", nil))
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api", nil))
 
-	if rec.Code != http.StatusOK || rec.Body.String() != string(web.Page) {
-		t.Errorf("status = %d, want the embedded page with 200", rec.Code)
-	}
+	assertAppShell(t, rec)
 }
 
 func TestRepoAPIRefreshesRepoAndEncodesDocument(t *testing.T) {
@@ -211,7 +263,7 @@ func TestRepoAPIRefreshesRepoAndEncodesDocument(t *testing.T) {
 	}}
 
 	rec := httptest.NewRecorder()
-	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
 
 	if refreshed != "acme/api" {
 		t.Errorf("refreshed repo = %q, want acme/api", refreshed)
@@ -235,7 +287,7 @@ func TestRepoAPIUnknownRepoIsNotFoundOnceReady(t *testing.T) {
 	src := staticSource{snap: snapshot.Snapshot{State: snapshot.StateReady}}
 
 	rec := httptest.NewRecorder()
-	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/missing", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/missing", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -246,7 +298,7 @@ func TestRepoAPIUnknownRepoIsPendingBeforeFirstPoll(t *testing.T) {
 	src := staticSource{snap: snapshot.Pending{}.Snapshot()}
 
 	rec := httptest.NewRecorder()
-	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -262,11 +314,9 @@ func TestRepoAPIUnknownRepoIsPendingBeforeFirstPoll(t *testing.T) {
 
 func TestFlowPageServesEmbeddedPageAtFlowPath(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api/flows/flow-a", nil))
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api/flows/flow-a", nil))
 
-	if rec.Code != http.StatusOK || rec.Body.String() != string(web.Page) {
-		t.Errorf("status = %d, want the embedded page with 200", rec.Code)
-	}
+	assertAppShell(t, rec)
 }
 
 func TestFlowAPIRefreshesOnlyRequestedFlowAndEncodesDocument(t *testing.T) {
@@ -282,7 +332,7 @@ func TestFlowAPIRefreshesOnlyRequestedFlowAndEncodesDocument(t *testing.T) {
 	}}
 
 	rec := httptest.NewRecorder()
-	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
 
 	if refreshed != "acme/api/flow-a" {
 		t.Errorf("refreshed flow = %q, want acme/api/flow-a", refreshed)
@@ -303,7 +353,7 @@ func TestFlowAPIUnknownFlowIsNotFoundOnceReady(t *testing.T) {
 	src := staticSource{snap: snapshot.Snapshot{State: snapshot.StateReady}}
 
 	rec := httptest.NewRecorder()
-	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/missing", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/missing", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -314,7 +364,7 @@ func TestFlowAPIUnknownFlowIsPendingBeforeFirstPoll(t *testing.T) {
 	src := staticSource{snap: snapshot.Pending{}.Snapshot()}
 
 	rec := httptest.NewRecorder()
-	Handler(src).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -328,47 +378,11 @@ func TestFlowAPIUnknownFlowIsPendingBeforeFirstPoll(t *testing.T) {
 	}
 }
 
-func TestVendorDagreServesBrowserBuildAsJavaScript(t *testing.T) {
+func TestVendorDagreRouteIsRemoved(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/dagre.min.js", nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/javascript") {
-		t.Errorf("Content-Type = %q, want text/javascript", ct)
-	}
-	want, err := fs.ReadFile(web.Vendor, "vendor/dagre/dagre.min.js")
-	if err != nil {
-		t.Fatalf("read vendored file: %v", err)
-	}
-	if !bytes.Equal(rec.Body.Bytes(), want) {
-		t.Errorf("body does not match the vendored file")
-	}
-}
-
-func TestVendorDagreUnknownFileIsNotFound(t *testing.T) {
-	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/missing.js", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/dagre.min.js", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
-	}
-}
-
-func TestVendorDagreDoesNotServePackageFiles(t *testing.T) {
-	for _, name := range []string{"LICENSE", "dagre.min.js.LEGAL.txt"} {
-		rec := httptest.NewRecorder()
-		Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/"+name, nil))
-
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("GET /vendor/dagre/%s status = %d, want 404", name, rec.Code)
-		}
-	}
-}
-
-func TestVendorDagreKeepsPackageLicense(t *testing.T) {
-	if _, err := fs.Stat(web.Vendor, "vendor/dagre/LICENSE"); err != nil {
-		t.Errorf("vendored package has no LICENSE: %v", err)
 	}
 }
