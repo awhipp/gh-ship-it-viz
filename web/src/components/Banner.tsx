@@ -2,8 +2,8 @@ import type { HTMLAttributes, ReactNode } from "react";
 import { Alert } from "./ui/alert";
 
 const tones = {
-  warning: "border-amber-400 bg-amber-50 text-amber-900",
-  info: "border-blue-400 bg-blue-50 text-blue-900",
+  warning: "border-warning-border bg-warning text-warning-foreground",
+  info: "border-info-border bg-info text-info-foreground",
   muted: "border-border bg-muted text-muted-foreground",
 };
 

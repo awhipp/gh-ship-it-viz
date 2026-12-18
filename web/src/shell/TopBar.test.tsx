@@ -35,6 +35,7 @@ describe("TopBar", () => {
     expect(screen.getByText("gh-ship-it-viz")).toBeInTheDocument();
     expect(screen.getByText("Overview")).toBeInTheDocument();
     expect(screen.getByText("Updated 0s ago · next in 30s")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Theme" })).toBeInTheDocument();
   });
 
   it("adds the repository crumb on a repo level", () => {

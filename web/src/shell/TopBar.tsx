@@ -2,6 +2,7 @@ import { Link, useParams } from "react-router";
 import { overviewRefetchInterval, useOverview } from "../api/overview";
 import type { Overview } from "../api/types";
 import { AboutPopover } from "./AboutPopover";
+import { ThemeToggle } from "../theme/ThemeToggle";
 import { useNow } from "./useNow";
 
 export function TopBar() {
@@ -36,6 +37,7 @@ export function TopBar() {
       <div className="flex items-center gap-4">
         <span className="text-sm text-muted-foreground">{pollStatus(data, dataUpdatedAt, now)}</span>
         <AboutPopover owners={data?.owners ?? []} />
+        <ThemeToggle />
       </div>
     </header>
   );
