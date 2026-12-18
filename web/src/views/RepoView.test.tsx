@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { RepoView } from "./RepoView";
@@ -16,6 +16,7 @@ function renderView(client: QueryClient) {
       <MemoryRouter initialEntries={["/repos/acme/widgets"]}>
         <Routes>
           <Route path="/repos/:owner/:repo" element={<RepoView />} />
+          <Route path="/repos/:owner/:repo/flows/:slug" element={<p>flow level</p>} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -47,6 +48,17 @@ describe("RepoView", () => {
     expect(screen.getByText("PR open")).toBeInTheDocument();
     expect(screen.getByText("Review 1")).toBeInTheDocument();
     expect(screen.getByText("gh: rate limited")).toBeInTheDocument();
+  });
+
+  it("navigates to a flow client-side without a document request", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(repoFixture())));
+
+    renderView(newClient());
+
+    const link = await screen.findByRole("link", { name: "alpha" });
+    expect(fireEvent.click(link)).toBe(false);
+    expect(await screen.findByText("flow level")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("shows the not-found view that names the repository", async () => {

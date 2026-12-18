@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { OverviewView } from "./OverviewView";
@@ -43,6 +43,14 @@ describe("OverviewView", () => {
     expect(screen.getByText("Plan 1")).toBeInTheDocument();
     expect(screen.getByText("Implement 1")).toBeInTheDocument();
     expect(screen.getByText(/Open tickets: 5/)).toBeInTheDocument();
+  });
+
+  it("navigates to a repo client-side from its row", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(overviewFixture())));
+
+    renderView(newClient());
+
+    expect(fireEvent.click(await screen.findByText("acme/widgets"))).toBe(false);
   });
 
   it("shows a skeleton while the overview is pending", async () => {

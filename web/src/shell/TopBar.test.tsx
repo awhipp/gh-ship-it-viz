@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { TopBar } from "./TopBar";
@@ -45,6 +45,16 @@ describe("TopBar", () => {
 
     expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/");
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
+  });
+
+  it("navigates back to the overview client-side from the breadcrumb", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const client = new QueryClient();
+    client.setQueryData(["overview"], overviewFixture());
+
+    renderBar(client, "/repos/acme/widgets");
+
+    expect(fireEvent.click(screen.getByRole("link", { name: "Overview" }))).toBe(false);
   });
 
   it("ticks the poll status every second", () => {

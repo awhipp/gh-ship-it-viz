@@ -47,6 +47,38 @@ describe("useRepo", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets", expect.anything());
   });
 
+  it("refetches a pending repo every 5 seconds", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(repoFixture({ state: "pending" })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderHook(() => useRepo("acme", "widgets"), { wrapper: wrapper(newClient()) });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(4999));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it("refetches a ready repo every 60 seconds", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(repoFixture()));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderHook(() => useRepo("acme", "widgets"), { wrapper: wrapper(newClient()) });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(() => vi.advanceTimersByTimeAsync(59999));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
   it("keeps the same object when a refetch returns unchanged data", async () => {
     const fetchMock = vi.fn(async () => jsonResponse(repoFixture()));
     vi.stubGlobal("fetch", fetchMock);

@@ -18,6 +18,9 @@ export const router = createBrowserRouter([
   {
     path: "/",
     element: <Shell />,
-    children: [{ index: true, element: <OverviewView /> }],
+    children: [
+      { index: true, element: <OverviewView /> },
+      { path: "repos/:owner/:repo", element: <RepoView /> },
+    ],
   },
 ]);
