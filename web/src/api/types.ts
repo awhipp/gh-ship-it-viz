@@ -39,3 +39,39 @@ export interface RepoDocument {
   repository: string;
   groups: StageGroup[];
 }
+
+export interface Blocker {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+}
+
+export interface Issue {
+  number: number;
+  title: string;
+  state: string;
+  kind: string;
+  blockers: Blocker[];
+  frontier: boolean;
+}
+
+export interface FlowTotals {
+  closed: number;
+  open: number;
+  openValidated: number;
+  currentStage: string | null;
+  frontierTicket: number | null;
+  openBlockers: Blocker[];
+}
+
+export interface FlowDocument {
+  state: "pending" | "ready";
+  repository: string;
+  slug: string;
+  stage: string | null;
+  badges: { text: string }[];
+  readError: string;
+  totals: FlowTotals;
+  issues: Issue[];
+}

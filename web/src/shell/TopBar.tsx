@@ -5,7 +5,7 @@ import type { Overview } from "../api/types";
 
 export function TopBar() {
   const { data, dataUpdatedAt } = useOverview();
-  const { owner, repo } = useParams();
+  const { owner, repo, slug } = useParams();
   const now = useNow(1000);
 
   return (
@@ -19,7 +19,15 @@ export function TopBar() {
           {owner && repo && (
             <>
               <span aria-hidden="true">›</span>
-              <span>{`${owner}/${repo}`}</span>
+              <Link to={`/repos/${owner}/${repo}`} className="underline">
+                {`${owner}/${repo}`}
+              </Link>
+            </>
+          )}
+          {slug && (
+            <>
+              <span aria-hidden="true">›</span>
+              <span>{slug}</span>
             </>
           )}
         </nav>

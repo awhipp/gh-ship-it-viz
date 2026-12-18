@@ -1,0 +1,133 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router";
+import { FlowView } from "./FlowView";
+import * as format from "./format";
+import { flowFixture } from "../test/fixtures";
+
+function newClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+function renderView(client: QueryClient) {
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/repos/acme/widgets/flows/alpha"]}>
+        <Routes>
+          <Route path="/repos/:owner/:repo/flows/:slug" element={<FlowView />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("FlowView", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the counters and the issue list", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture())));
+
+    renderView(newClient());
+
+    expect(await screen.findByText("#12 Build")).toBeInTheDocument();
+    expect(screen.getByText("Frontier ticket")).toBeInTheDocument();
+    expect(screen.getByText("#12")).toBeInTheDocument();
+  });
+
+  it("shows each blocker as its number and lowercase state", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture())));
+
+    renderView(newClient());
+
+    expect(await screen.findByText("#7 (open)")).toBeInTheDocument();
+  });
+
+  it("shows the not-found view that names the repository and the slug", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "not found" }, 404)));
+
+    renderView(newClient());
+
+    expect(await screen.findByText("flow alpha in acme/widgets was not found.")).toBeInTheDocument();
+  });
+
+  it("shows a skeleton while the flow document is pending", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture({ state: "pending" }))));
+
+    renderView(newClient());
+
+    expect(await screen.findByRole("status", { name: "Loading flow" })).toBeInTheDocument();
+    expect(screen.queryByText("#12 Build")).not.toBeInTheDocument();
+  });
+
+  it("refetches a pending flow every 5 seconds", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(flowFixture({ state: "pending" })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderView(newClient());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refetches a ready flow every 60 seconds", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(flowFixture()));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderView(newClient());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(59000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows cached data at once and refetches in the background", () => {
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+    client.setQueryData(["flow", "acme", "widgets", "alpha"], flowFixture());
+
+    renderView(client);
+
+    expect(screen.getByText("#12 Build")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets/flows/alpha", expect.anything());
+  });
+
+  it("does not re-render the issue list when a refetch returns unchanged data", async () => {
+    const blockerText = vi.spyOn(format, "blockerText");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(flowFixture()))
+      .mockResolvedValueOnce(jsonResponse(flowFixture()));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+    await screen.findByText("#12 Build");
+    const rendersBefore = blockerText.mock.calls.length;
+    expect(rendersBefore).toBeGreaterThan(0);
+    await act(() => client.refetchQueries({ queryKey: ["flow", "acme", "widgets", "alpha"] }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(blockerText.mock.calls.length).toBe(rendersBefore);
+    blockerText.mockRestore();
+  });
+});

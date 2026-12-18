@@ -1,5 +1,6 @@
 import { createBrowserRouter, Outlet } from "react-router";
 import { TopBar } from "../shell/TopBar";
+import { FlowView } from "../views/FlowView";
 import { OverviewView } from "../views/OverviewView";
 import { RepoView } from "../views/RepoView";
 
@@ -21,6 +22,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <OverviewView /> },
       { path: "repos/:owner/:repo", element: <RepoView /> },
+      { path: "repos/:owner/:repo/flows/:slug", element: <FlowView /> },
     ],
   },
 ]);

@@ -11,6 +11,7 @@ function renderBar(client: QueryClient, path = "/") {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/repos/:owner/:repo" element={<TopBar />} />
+          <Route path="/repos/:owner/:repo/flows/:slug" element={<TopBar />} />
           <Route path="*" element={<TopBar />} />
         </Routes>
       </MemoryRouter>
@@ -45,6 +46,17 @@ describe("TopBar", () => {
 
     expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/");
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
+  });
+
+  it("adds the repository and flow crumbs on a flow level", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const client = new QueryClient();
+    client.setQueryData(["overview"], overviewFixture());
+
+    renderBar(client, "/repos/acme/widgets/flows/alpha");
+
+    expect(screen.getByRole("link", { name: "acme/widgets" })).toHaveAttribute("href", "/repos/acme/widgets");
+    expect(screen.getByText("alpha")).toBeInTheDocument();
   });
 
   it("navigates back to the overview client-side from the breadcrumb", async () => {

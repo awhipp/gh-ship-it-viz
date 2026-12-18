@@ -1,4 +1,4 @@
-import type { StageGroup } from "../api/types";
+import type { Blocker, StageGroup } from "../api/types";
 
 const stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Merged/Closed", "Unknown"];
 
@@ -14,4 +14,8 @@ export function stageText(byStage: Record<string, number>): string {
 
 export function groupHeading(group: StageGroup): string {
   return `${group.stage} ${group.flows.length}`;
+}
+
+export function blockerText(blocker: Blocker): string {
+  return `#${blocker.number} (${blocker.state.toLowerCase()})`;
 }

@@ -1,4 +1,4 @@
-import type { Overview, RepoDocument } from "../api/types";
+import type { FlowDocument, Overview, RepoDocument } from "../api/types";
 
 export function repoFixture(overrides: Partial<RepoDocument> = {}): RepoDocument {
   return {
@@ -40,6 +40,37 @@ export function overviewFixture(overrides: Partial<Overview> = {}): Overview {
         blockedTickets: 1,
         awaitingHumanGate: 0,
         flowsByStage: { Plan: 1, Implement: 1 },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+export function flowFixture(overrides: Partial<FlowDocument> = {}): FlowDocument {
+  return {
+    state: "ready",
+    repository: "acme/widgets",
+    slug: "alpha",
+    stage: "Implement",
+    badges: [],
+    readError: "",
+    totals: {
+      closed: 1,
+      open: 2,
+      openValidated: 1,
+      currentStage: "Implement",
+      frontierTicket: 12,
+      openBlockers: [],
+    },
+    issues: [
+      { number: 11, title: "Plan", state: "CLOSED", kind: "ticket", blockers: [], frontier: false },
+      {
+        number: 12,
+        title: "Build",
+        state: "OPEN",
+        kind: "ticket",
+        blockers: [{ number: 7, title: "Gate", url: "", state: "OPEN" }],
+        frontier: true,
       },
     ],
     ...overrides,
