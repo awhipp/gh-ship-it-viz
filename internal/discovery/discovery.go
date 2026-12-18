@@ -101,6 +101,12 @@ func Discover(ctx context.Context, runner ghrunner.Runner, owners []string) (Res
 		for _, label := range labels {
 			out, err := runner.Run(ctx, "search", "issues", "--owner", owner, "--label", label,
 				"--limit", strconv.Itoa(searchLimit), "--json", "repository,number,title,url,state,updatedAt")
+			// One owner search can't reach (EMU namespace, unauthorized SAML org) must not blank every flow.
+			if err == nil && out.ExitCode != 0 && strings.Contains(string(out.Stderr), "cannot be searched") {
+				res.Warnings = append(res.Warnings, fmt.Sprintf(
+					"owner %s cannot be searched (missing, or the gh token lacks access); its flows are skipped", owner))
+				break
+			}
 			if err := commandError("gh search issues", out, err); err != nil {
 				return Result{}, err
 			}
