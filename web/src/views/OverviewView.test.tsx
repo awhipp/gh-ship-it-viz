@@ -211,7 +211,9 @@ describe("OverviewView", () => {
     await screen.findByText("acme/widgets");
     await act(() => client.refetchQueries({ queryKey: ["overview"] }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("/api/overview returned 500");
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("/api/overview returned 500");
+    expect(notice).toHaveAttribute("data-variant", "warning");
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
   });
 });

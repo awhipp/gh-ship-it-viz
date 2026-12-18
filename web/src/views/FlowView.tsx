@@ -5,6 +5,7 @@ import { useFlow } from "../api/flow";
 import type { FlowTotals, Issue } from "../api/types";
 import { Banner } from "../components/Banner";
 import { Card } from "../components/ui/card";
+import { EnvelopeNotices } from "./EnvelopeNotices";
 import { NotFoundView } from "./NotFoundView";
 import { FlowSkeleton } from "./FlowSkeleton";
 import { FlowDiagram } from "./FlowDiagram";
@@ -18,15 +19,21 @@ export function FlowView() {
   if (error && isNotFound(error)) return <NotFoundView name={`flow ${slug} in ${repository}`} />;
 
   const notice = error ? (
-    <p role="alert" className="mb-4 rounded-md border border-border p-3 text-sm">
+    <Banner variant="warning" role="alert" className="mb-4">
       Cannot reach the local server: {error.message}
-    </p>
+    </Banner>
   ) : null;
+  const notices = (
+    <>
+      {notice}
+      {data && <EnvelopeNotices envelope={data} />}
+    </>
+  );
 
   if (!data || data.state === "pending") {
     return (
       <>
-        {notice}
+        {notices}
         <FlowSkeleton />
       </>
     );
@@ -34,7 +41,7 @@ export function FlowView() {
 
   return (
     <>
-      {notice}
+      {notices}
       {data.readError && (
         <Banner variant="warning" className="mb-4">
           {data.readError}

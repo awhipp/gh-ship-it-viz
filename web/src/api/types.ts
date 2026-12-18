@@ -20,15 +20,18 @@ export interface Drift {
   latestVersion?: string;
 }
 
-export interface Overview {
+export interface Envelope {
+  banner: string;
+  bannerKind: string;
+  nextPollAt: string | null;
+  warnings: string[];
+  drift: Drift;
+}
+
+export interface Overview extends Envelope {
   state: "pending" | "ready";
   intervalSeconds: number;
   pollCompletedAt: string | null;
-  nextPollAt: string | null;
-  banner: string;
-  bannerKind: string;
-  warnings: string[];
-  drift: Drift;
   owners: string[];
   totals: Totals;
   repositories: RepoSummary[];
@@ -45,7 +48,7 @@ export interface StageGroup {
   flows: FlowCard[];
 }
 
-export interface RepoDocument {
+export interface RepoDocument extends Envelope {
   state: "pending" | "ready";
   repository: string;
   groups: StageGroup[];
@@ -96,7 +99,7 @@ export interface Graph {
   edges: GraphEdge[];
 }
 
-export interface FlowDocument {
+export interface FlowDocument extends Envelope {
   state: "pending" | "ready";
   repository: string;
   slug: string;

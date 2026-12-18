@@ -59,6 +59,40 @@ describe("FlowView", () => {
     expect(await screen.findByText("gh: unavailable")).toHaveAttribute("data-variant", "warning");
   });
 
+  it("shows the rate-limit, drift, and warnings notices from the flow document", async () => {
+    const nextPollAt = "2026-12-18T10:00:30Z";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          flowFixture({
+            banner: "API quota",
+            bannerKind: "rate-limit",
+            nextPollAt,
+            drift: { status: "unavailable", pinnedVersion: "v1.0.0" },
+            warnings: ["gh is slow"],
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    const message = `GitHub rate limit reached: API quota. Next poll ${new Date(nextPollAt).toLocaleTimeString()}.`;
+    expect((await screen.findByText(message)).closest("[data-variant]")).toHaveAttribute("data-variant", "warning");
+    expect(screen.getByText("drift check unavailable")).toHaveAttribute("data-variant", "muted");
+    expect(screen.getByRole("button", { name: "1 warning" })).toBeInTheDocument();
+  });
+
+  it("shows a failed fetch as a warning banner", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "down" }, 500)));
+
+    renderView(newClient());
+
+    // The query retries three times with backoff before the error surfaces.
+    expect(await screen.findByRole("alert", {}, { timeout: 8000 })).toHaveAttribute("data-variant", "warning");
+  }, 10_000);
+
   it("draws the flow diagram with each node's external flag", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture())));
 

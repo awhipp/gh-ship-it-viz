@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { HTMLAttributes, ReactNode } from "react";
 import { Alert } from "./ui/alert";
 
 const tones = {
@@ -9,9 +9,14 @@ const tones = {
 
 export type BannerVariant = keyof typeof tones;
 
-export function Banner({ variant, className = "", children }: { variant: BannerVariant; className?: string; children: ReactNode }) {
+export function Banner({
+  variant,
+  className = "",
+  children,
+  ...props
+}: { variant: BannerVariant; className?: string; children: ReactNode } & HTMLAttributes<HTMLDivElement>) {
   return (
-    <Alert data-variant={variant} className={`${tones[variant]} ${className}`}>
+    <Alert data-variant={variant} className={`${tones[variant]} ${className}`} {...props}>
       {children}
     </Alert>
   );

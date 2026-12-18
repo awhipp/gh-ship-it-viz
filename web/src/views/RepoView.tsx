@@ -6,6 +6,7 @@ import type { FlowCard, StageGroup } from "../api/types";
 import { Banner } from "../components/Banner";
 import { Badge } from "../components/ui/badge";
 import { Card } from "../components/ui/card";
+import { EnvelopeNotices } from "./EnvelopeNotices";
 import { NotFoundView } from "./NotFoundView";
 import { RepoSkeleton } from "./RepoSkeleton";
 import { groupHeading } from "./format";
@@ -18,15 +19,21 @@ export function RepoView() {
   if (error && isNotFound(error)) return <NotFoundView name={repository} />;
 
   const notice = error ? (
-    <p role="alert" className="mb-4 rounded-md border border-border p-3 text-sm">
+    <Banner variant="warning" role="alert" className="mb-4">
       Cannot reach the local server: {error.message}
-    </p>
+    </Banner>
   ) : null;
+  const notices = (
+    <>
+      {notice}
+      {data && <EnvelopeNotices envelope={data} />}
+    </>
+  );
 
   if (!data || data.state === "pending") {
     return (
       <>
-        {notice}
+        {notices}
         <RepoSkeleton />
       </>
     );
@@ -34,7 +41,7 @@ export function RepoView() {
 
   return (
     <>
-      {notice}
+      {notices}
       {data.groups.length === 0 ? (
         <p className="text-muted-foreground">No ship-it flows found.</p>
       ) : (

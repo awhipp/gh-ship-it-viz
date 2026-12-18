@@ -50,6 +50,44 @@ describe("RepoView", () => {
     expect(screen.getByText("gh: rate limited")).toHaveAttribute("data-variant", "warning");
   });
 
+  it("shows the rate-limit, drift, and warnings notices from the repo document", async () => {
+    const nextPollAt = "2026-12-18T10:00:30Z";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          repoFixture({
+            banner: "API quota",
+            bannerKind: "rate-limit",
+            nextPollAt,
+            drift: { status: "changed", pinnedVersion: "v1.0.0", latestVersion: "v1.1.0" },
+            warnings: ["gh is slow", "cache is stale"],
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    const message = `GitHub rate limit reached: API quota. Next poll ${new Date(nextPollAt).toLocaleTimeString()}.`;
+    expect((await screen.findByText(message)).closest("[data-variant]")).toHaveAttribute("data-variant", "warning");
+    expect(screen.getByText("ship-it routing drift: pinned v1.0.0, latest v1.1.0.")).toHaveAttribute(
+      "data-variant",
+      "info",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "2 warnings" }));
+    expect(screen.getByText("cache is stale")).toBeInTheDocument();
+  });
+
+  it("shows a failed fetch as a warning banner", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "down" }, 500)));
+
+    renderView(newClient());
+
+    // The query retries three times with backoff before the error surfaces.
+    expect(await screen.findByRole("alert", {}, { timeout: 8000 })).toHaveAttribute("data-variant", "warning");
+  }, 10_000);
+
   it("navigates to a flow client-side without a document request", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(repoFixture())));
 

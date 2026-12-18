@@ -1,7 +1,16 @@
 import type { FlowDocument, Overview, RepoDocument } from "../api/types";
 
+const envelope = {
+  banner: "",
+  bannerKind: "",
+  nextPollAt: null,
+  warnings: [],
+  drift: { status: "current" as const, pinnedVersion: "v1.0.0" },
+};
+
 export function repoFixture(overrides: Partial<RepoDocument> = {}): RepoDocument {
   return {
+    ...envelope,
     state: "ready",
     repository: "acme/widgets",
     groups: [
@@ -23,11 +32,8 @@ export function overviewFixture(overrides: Partial<Overview> = {}): Overview {
     state: "ready",
     intervalSeconds: 30,
     pollCompletedAt: "2026-12-18T10:00:00Z",
+    ...envelope,
     nextPollAt: "2026-12-18T10:00:30Z",
-    banner: "",
-    bannerKind: "",
-    warnings: [],
-    drift: { status: "current", pinnedVersion: "v1.0.0" },
     owners: ["acme"],
     totals: {
       repos: 1,
@@ -53,6 +59,7 @@ export function overviewFixture(overrides: Partial<Overview> = {}): Overview {
 
 export function flowFixture(overrides: Partial<FlowDocument> = {}): FlowDocument {
   return {
+    ...envelope,
     state: "ready",
     repository: "acme/widgets",
     slug: "alpha",

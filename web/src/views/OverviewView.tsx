@@ -1,27 +1,25 @@
 import { memo } from "react";
 import { Link } from "react-router";
 import { useOverview } from "../api/overview";
-import type { Counts, Overview, RepoSummary, Totals } from "../api/types";
+import type { Counts, RepoSummary, Totals } from "../api/types";
 import { Banner } from "../components/Banner";
-import { WarningsControl } from "../components/WarningsControl";
 import { Badge } from "../components/ui/badge";
 import { Card } from "../components/ui/card";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
-import { useNow } from "../shell/useNow";
+import { EnvelopeNotices } from "./EnvelopeNotices";
 import { OverviewSkeleton } from "./OverviewSkeleton";
-import { clock, stageNames, stageText } from "./format";
+import { stageNames, stageText } from "./format";
 
 export function OverviewView() {
   const { data, error } = useOverview();
   const notice = error ? (
-    <p role="alert" className="mb-4 rounded-md border border-border p-3 text-sm">
+    <Banner variant="warning" role="alert" className="mb-4">
       Cannot reach the local server: {error.message}
-    </p>
+    </Banner>
   ) : null;
   const notices = (
     <>
       {notice}
-      {data && <OverviewNotices overview={data} />}
+      {data && <EnvelopeNotices envelope={data} />}
     </>
   );
 
@@ -46,44 +44,6 @@ export function OverviewView() {
         )}
       </section>
     </>
-  );
-}
-
-function OverviewNotices({ overview }: { overview: Overview }) {
-  const { banner, bannerKind, nextPollAt, drift, warnings } = overview;
-  return (
-    <div className="mb-4 space-y-2">
-      {bannerKind === "rate-limit" && (
-        <Banner variant="warning" className="flex flex-wrap items-center gap-2">
-          <span>{`GitHub rate limit reached: ${banner}. Next poll ${clock(nextPollAt)}.`}</span>
-          <NextPollCountdown nextPollAt={nextPollAt} />
-        </Banner>
-      )}
-      {bannerKind !== "rate-limit" && banner && <Banner variant="warning">{banner}</Banner>}
-      {drift.status === "changed" && (
-        <Banner variant="info">
-          {`ship-it routing drift: pinned ${drift.pinnedVersion}, latest ${drift.latestVersion}.`}
-        </Banner>
-      )}
-      {drift.status === "unavailable" && <Banner variant="muted">drift check unavailable</Banner>}
-      {warnings.length > 0 && (
-        <Banner variant="warning">
-          <WarningsControl warnings={warnings} />
-        </Banner>
-      )}
-    </div>
-  );
-}
-
-function NextPollCountdown({ nextPollAt }: { nextPollAt: string | null }) {
-  const now = useNow(1000);
-  if (!nextPollAt) return null;
-  const seconds = Math.max(0, Math.ceil((Date.parse(nextPollAt) - now) / 1000));
-  return (
-    <Tooltip>
-      <TooltipTrigger className="underline">{`Next poll in ${seconds}s`}</TooltipTrigger>
-      <TooltipContent>{clock(nextPollAt)}</TooltipContent>
-    </Tooltip>
   );
 }
 
