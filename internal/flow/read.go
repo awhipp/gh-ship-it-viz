@@ -18,6 +18,10 @@ const (
 	labelSpec      = "ship-it:spec"
 	labelTicket    = "ship-it:ticket"
 	labelBug       = "ship-it:bug"
+	labelResearch  = "ship-it:research"
+	labelPrototype = "ship-it:prototype"
+	labelGrilling  = "ship-it:grilling"
+	labelTask      = "ship-it:task"
 	labelValidated = "ship-it:validated"
 )
 
@@ -108,6 +112,54 @@ func Read(ctx context.Context, runner ghrunner.Runner, repo, slug string) (Resul
 		return Result{}, fmt.Errorf("gh issue list: decode: %w", err)
 	}
 
+	res, err := classifyFlow(repo, slug, rawIssues, nil, len(rawIssues) == issueLimit)
+	if err != nil {
+		return Result{}, err
+	}
+	if res.Branch == "" {
+		return res, nil
+	}
+
+	prOut, err := runner.Run(ctx,
+		"pr", "list",
+		"--repo", repo,
+		"--head", res.Branch,
+		"--state", "all",
+		"--json", "number,state,url,body,headRefOid",
+	)
+	if err := commandError("gh pr list", prOut, err); err != nil {
+		return Result{}, err
+	}
+	var rawPRs []rawPR
+	if err := json.Unmarshal(prOut.Stdout, &rawPRs); err != nil {
+		return Result{}, fmt.Errorf("gh pr list: decode: %w", err)
+	}
+	return classifyFlow(repo, slug, rawIssues, rawPRs, len(rawIssues) == issueLimit)
+}
+
+func classifyFlow(repo, slug string, rawIssues []rawIssue, rawPRs []rawPR, truncated bool) (Result, error) {
+	issues := make([]Issue, 0, len(rawIssues))
+	for _, ri := range rawIssues {
+		if !HasSlugPrefix(ri.Title, slug) {
+			continue
+		}
+		iss, err := toIssue(ri)
+		if err != nil {
+			return Result{}, fmt.Errorf("gh issue list: issue %d blockedBy: %w", ri.Number, err)
+		}
+		issues = append(issues, iss)
+	}
+	res := classifyIssues(repo, slug, issues, truncated)
+	if res.Spec != nil {
+		res.Branch = BranchFromSpec(res.Spec.Body)
+	}
+	if res.Branch != "" {
+		res.PullRequest = selectPR(rawPRs)
+	}
+	return res, nil
+}
+
+func classifyIssues(repo, slug string, issues []Issue, truncated bool) Result {
 	res := Result{
 		Repository:      repo,
 		Slug:            slug,
@@ -116,20 +168,16 @@ func Read(ctx context.Context, runner ghrunner.Runner, repo, slug string) (Resul
 		Bugs:            []Issue{},
 		Warnings:        []string{},
 	}
-	if len(rawIssues) == issueLimit {
+	if truncated {
 		res.Warnings = append(res.Warnings, fmt.Sprintf(
 			"issue list for flow %s/%s returned %d results; results may be truncated",
 			repo, slug, issueLimit))
 	}
 
 	var maps, specs []Issue
-	for _, ri := range rawIssues {
-		if !HasSlugPrefix(ri.Title, slug) {
+	for _, iss := range issues {
+		if !HasSlugPrefix(iss.Title, slug) {
 			continue
-		}
-		iss, err := toIssue(ri)
-		if err != nil {
-			return Result{}, fmt.Errorf("gh issue list: issue %d blockedBy: %w", ri.Number, err)
 		}
 		if hasLabel(iss.Labels, labelMap) {
 			maps = append(maps, iss)
@@ -168,28 +216,8 @@ func Read(ctx context.Context, runner ghrunner.Runner, repo, slug string) (Resul
 
 	if res.Spec != nil {
 		res.SpecStateReason = res.Spec.StateReason
-		res.Branch = BranchFromSpec(res.Spec.Body)
 	}
-	if res.Branch == "" {
-		return res, nil
-	}
-
-	prOut, err := runner.Run(ctx,
-		"pr", "list",
-		"--repo", repo,
-		"--head", res.Branch,
-		"--state", "all",
-		"--json", "number,state,url,body,headRefOid",
-	)
-	if err := commandError("gh pr list", prOut, err); err != nil {
-		return Result{}, err
-	}
-	var rawPRs []rawPR
-	if err := json.Unmarshal(prOut.Stdout, &rawPRs); err != nil {
-		return Result{}, fmt.Errorf("gh pr list: decode: %w", err)
-	}
-	res.PullRequest = selectPR(rawPRs)
-	return res, nil
+	return res
 }
 
 func toIssue(ri rawIssue) (Issue, error) {
@@ -225,7 +253,7 @@ func hasLabel(labels []string, want string) bool {
 func hasDecisionLabel(labels []string) bool {
 	for _, l := range labels {
 		switch l {
-		case "ship-it:research", "ship-it:prototype", "ship-it:grilling", "ship-it:task":
+		case labelResearch, labelPrototype, labelGrilling, labelTask:
 			return true
 		}
 	}
