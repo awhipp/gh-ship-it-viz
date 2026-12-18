@@ -13,6 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: web/.nvmrc
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
       - uses: cli/gh-extension-precompile@v2
         with:
           go_version_file: go.mod
