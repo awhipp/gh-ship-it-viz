@@ -24,6 +24,9 @@ func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, er
 		return ghrunner.Result{}, f.err
 	}
 	name := "user_orgs.txt"
+	if args[0] == "search" && argValue(args, "--owner") == "ghost" {
+		return ghrunner.Result{ExitCode: 1, Stderr: []byte(`Invalid search query "label:ship-it:map type:issue user:ghost". The listed users and repositories cannot be searched either because the resources do not exist or you do not have permission to view them.`)}, nil
+	}
 	if args[0] == "search" {
 		name = "search_" + strings.TrimPrefix(argValue(args, "--label"), "ship-it:") + ".json"
 		if argValue(args, "--owner") == "beta-labs" && argValue(args, "--label") == "ship-it:map" {
@@ -140,6 +143,25 @@ func TestDiscoverReturnsSearchError(t *testing.T) {
 	_, err := Discover(context.Background(), &fakeRunner{err: errors.New("boom")}, []string{"octocat"})
 	if err == nil {
 		t.Fatal("Discover returned no error for a failed search")
+	}
+}
+
+func TestDiscoverSkipsUnsearchableOwner(t *testing.T) {
+	runner := &fakeRunner{}
+
+	res, err := Discover(context.Background(), runner, []string{"ghost", "octocat"})
+	if err != nil {
+		t.Fatalf("Discover: %v", err)
+	}
+
+	if len(res.Keys) == 0 {
+		t.Error("keys are empty, want the searchable owner's flows")
+	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "ghost") {
+		t.Errorf("warnings = %q, want one warning naming ghost", res.Warnings)
+	}
+	if len(runner.calls) != 3 {
+		t.Errorf("searches = %d, want 3 (one for ghost, two for octocat)", len(runner.calls))
 	}
 }
 
