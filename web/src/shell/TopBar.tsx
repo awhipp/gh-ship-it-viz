@@ -1,17 +1,27 @@
 import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router";
 import { overviewRefetchInterval, useOverview } from "../api/overview";
 import type { Overview } from "../api/types";
 
 export function TopBar() {
   const { data, dataUpdatedAt } = useOverview();
+  const { owner, repo } = useParams();
   const now = useNow(1000);
 
   return (
     <header className="flex items-center justify-between gap-4 border-b border-border px-4 py-2">
       <div className="flex items-center gap-3">
         <span className="font-semibold">gh-ship-it-viz</span>
-        <nav aria-label="Breadcrumb" className="text-sm text-muted-foreground">
-          <span>Overview</span>
+        <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Link to="/" className="underline">
+            Overview
+          </Link>
+          {owner && repo && (
+            <>
+              <span aria-hidden="true">›</span>
+              <span>{`${owner}/${repo}`}</span>
+            </>
+          )}
         </nav>
       </div>
       <span className="text-sm text-muted-foreground">{pollStatus(data, dataUpdatedAt, now)}</span>

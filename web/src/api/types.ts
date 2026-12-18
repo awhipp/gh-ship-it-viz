@@ -22,3 +22,20 @@ export interface Overview {
   totals: Totals;
   repositories: RepoSummary[];
 }
+
+export interface FlowCard {
+  slug: string;
+  badges: { text: string }[];
+  readError: string;
+}
+
+export interface StageGroup {
+  stage: string;
+  flows: FlowCard[];
+}
+
+export interface RepoDocument {
+  state: "pending" | "ready";
+  repository: string;
+  groups: StageGroup[];
+}

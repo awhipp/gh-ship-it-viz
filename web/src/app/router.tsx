@@ -1,6 +1,7 @@
 import { createBrowserRouter, Outlet } from "react-router";
 import { TopBar } from "../shell/TopBar";
 import { OverviewView } from "../views/OverviewView";
+import { RepoView } from "../views/RepoView";
 
 function Shell() {
   return (

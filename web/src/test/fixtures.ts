@@ -1,4 +1,22 @@
-import type { Overview } from "../api/types";
+import type { Overview, RepoDocument } from "../api/types";
+
+export function repoFixture(overrides: Partial<RepoDocument> = {}): RepoDocument {
+  return {
+    state: "ready",
+    repository: "acme/widgets",
+    groups: [
+      {
+        stage: "Implement",
+        flows: [{ slug: "alpha", badges: [{ text: "PR open" }], readError: "" }],
+      },
+      {
+        stage: "Review",
+        flows: [{ slug: "beta", badges: [], readError: "gh: rate limited" }],
+      },
+    ],
+    ...overrides,
+  };
+}
 
 export function overviewFixture(overrides: Partial<Overview> = {}): Overview {
   return {

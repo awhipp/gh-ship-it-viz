@@ -1,3 +1,5 @@
+import type { StageGroup } from "../api/types";
+
 const stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Merged/Closed", "Unknown"];
 
 export function stageNames(byStage: Record<string, number>): string[] {
@@ -8,4 +10,8 @@ export function stageText(byStage: Record<string, number>): string {
   return stageNames(byStage)
     .map((stage) => `${stage} ${byStage[stage]}`)
     .join(", ") || "none";
+}
+
+export function groupHeading(group: StageGroup): string {
+  return `${group.stage} ${group.flows.length}`;
 }
