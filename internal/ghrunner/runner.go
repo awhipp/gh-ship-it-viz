@@ -81,6 +81,7 @@ func apiReadOnly(args []string) bool {
 		return graphqlReadOnly(args)
 	}
 	for i, a := range args {
+		a = normalizeShortFlag(a)
 		switch {
 		case (a == "-X" || a == "--method") && i+1 < len(args) && strings.EqualFold(args[i+1], "GET"):
 			continue
@@ -98,7 +99,7 @@ func apiEndpoint(args []string) (string, bool) {
 	var endpoint string
 	found := false
 	for i := 0; i < len(args); i++ {
-		a := args[i]
+		a := normalizeShortFlag(args[i])
 		if a == "--" {
 			rest := args[i+1:]
 			if len(rest) == 1 && !found {
@@ -129,7 +130,7 @@ func apiEndpoint(args []string) (string, bool) {
 func graphqlReadOnly(args []string) bool {
 	queryCount := 0
 	for i := 0; i < len(args); i++ {
-		a := args[i]
+		a := normalizeShortFlag(args[i])
 		if a == "--" {
 			break
 		}
@@ -178,8 +179,20 @@ func isValueFlag(a string) bool {
 	return false
 }
 
+// normalizeShortFlag strips leading -i boolean shorthand runs so bundled forms like -if or -iX match -f or -X.
+func normalizeShortFlag(a string) string {
+	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+		return a
+	}
+	rest := strings.TrimLeft(a[1:], "i")
+	if rest == "" {
+		return a
+	}
+	return "-" + rest
+}
+
 func fieldValue(args []string, i int) (val string, typed bool, next int, matched bool, ok bool) {
-	a := args[i]
+	a := normalizeShortFlag(args[i])
 	switch {
 	case a == "-f" || a == "--raw-field":
 		if i+1 >= len(args) || args[i+1] == "" {
