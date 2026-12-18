@@ -56,3 +56,14 @@ The extension ships with the ship-it routing table it was built against. The dri
 - `unavailable`: the check could not read the latest release, so drift is unknown.
 
 The extension only reads from GitHub. It never writes to GitHub.
+
+## Contributing
+
+The web UI lives in `web/` (Vite, React, TypeScript). Its build writes into `internal/web/dist`, which the binary embeds.
+
+- `npm --prefix web install` installs dependencies once.
+- `npm --prefix web run build` builds the UI into the binary's embedded directory. Rebuild the binary afterwards.
+- `npm --prefix web run dev` serves the UI with hot reload and proxies `/api/*` to `API_TARGET` (default `http://127.0.0.1:8080`). Start `gh ship-it-viz --no-open` first so a running instance answers.
+- `npm --prefix web run typecheck` runs the strict TypeScript check.
+
+Without a build, the binary serves a placeholder page that names the build command.

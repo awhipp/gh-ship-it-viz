@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os/exec"
+	"path"
 	"runtime"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
@@ -26,16 +28,35 @@ type Source interface {
 	RefreshFlow(ctx context.Context, repo, slug string) bool
 }
 
-// Handler serves the embedded page at each level, and the overview, repo, and flow data endpoints.
-func Handler(src Source) http.Handler {
+// unbuiltPage is served until the web app is built into the embedded directory.
+const unbuiltPage = `<!doctype html><meta charset="utf-8"><title>gh-ship-it-viz</title><p>The web UI is not built. Run <code>npm --prefix web run build</code> and rebuild the binary.</p>`
+
+// Handler serves the app shell at each level, the hashed assets, and the overview, repo, and flow data endpoints.
+func Handler(src Source, ui fs.FS) http.Handler {
 	mux := http.NewServeMux()
-	page := func(w http.ResponseWriter, _ *http.Request) {
+	shell := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(web.Page)
+		w.Header().Set("Cache-Control", "no-cache")
+		body, err := fs.ReadFile(ui, "index.html")
+		if err != nil {
+			body = []byte(unbuiltPage)
+		}
+		w.Write(body)
 	}
-	mux.HandleFunc("GET /{$}", page)
-	mux.HandleFunc("GET /repos/{owner}/{repo}", page)
-	mux.HandleFunc("GET /repos/{owner}/{repo}/flows/{slug}", page)
+	mux.HandleFunc("GET /{$}", shell)
+	mux.HandleFunc("GET /repos/{owner}/{repo}", shell)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/flows/{slug}", shell)
+	mux.HandleFunc("GET /assets/{file...}", func(w http.ResponseWriter, r *http.Request) {
+		name := "assets/" + r.PathValue("file")
+		body, err := fs.ReadFile(ui, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		w.Write(body)
+	})
 	mux.HandleFunc("GET /vendor/dagre/{file}", func(w http.ResponseWriter, r *http.Request) {
 		// Only the browser build is served; the LICENSE and legal notice stay embedded.
 		file := r.PathValue("file")
