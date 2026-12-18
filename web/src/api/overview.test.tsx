@@ -81,3 +81,65 @@ describe("useOverview", () => {
     expect(result.current.data).toBe(first);
   });
 });
+
+describe("useOverview polling", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("refetches a pending overview every 5 seconds", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(overviewFixture({ state: "pending" })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderHook(() => useOverview(), { wrapper: wrapper(newClient()) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refetches a ready overview every intervalSeconds", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(overviewFixture({ intervalSeconds: 30 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderHook(() => useOverview(), { wrapper: wrapper(newClient()) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(29000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops polling when the overview unmounts", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(overviewFixture({ intervalSeconds: 30 })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = renderHook(() => useOverview(), { wrapper: wrapper(newClient()) });
+    await vi.advanceTimersByTimeAsync(0);
+    unmount();
+    await vi.advanceTimersByTimeAsync(120000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("pauses polling while the tab is hidden", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse(overviewFixture({ intervalSeconds: 30 })));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchIntervalInBackground: false } } });
+
+    renderHook(() => useOverview(), { wrapper: wrapper(client) });
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(120000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -3,6 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { OverviewView } from "./OverviewView";
+import * as format from "./format";
 import { overviewFixture } from "../test/fixtures";
 
 function newClient() {
@@ -66,6 +67,27 @@ describe("OverviewView", () => {
 
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("/api/overview", expect.anything());
+  });
+
+  it("does not re-render unchanged repository rows when another field of the overview changes", async () => {
+    const stageText = vi.spyOn(format, "stageText");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(overviewFixture()))
+      .mockResolvedValueOnce(jsonResponse(overviewFixture({ pollCompletedAt: "2026-12-18T10:01:00Z" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+    await screen.findByText("acme/widgets");
+    const rendersBefore = stageText.mock.calls.length;
+    expect(rendersBefore).toBeGreaterThan(0);
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(stageText.mock.calls.length).toBe(rendersBefore);
+    stageText.mockRestore();
   });
 
   it("keeps the last data and shows a notice when a refetch fails", async () => {
