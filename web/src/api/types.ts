@@ -65,6 +65,26 @@ export interface FlowTotals {
   openBlockers: Blocker[];
 }
 
+export interface GraphNode {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+  mark?: string;
+  frontier: boolean;
+  external: boolean;
+}
+
+export interface GraphEdge {
+  from: number;
+  to: number;
+}
+
+export interface Graph {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
 export interface FlowDocument {
   state: "pending" | "ready";
   repository: string;
@@ -73,5 +93,6 @@ export interface FlowDocument {
   badges: { text: string }[];
   readError: string;
   totals: FlowTotals;
+  graph: Graph;
   issues: Issue[];
 }

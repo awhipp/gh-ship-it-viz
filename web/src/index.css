@@ -10,6 +10,12 @@
   --muted: #eaeef2;
   --muted-foreground: #59636e;
   --border: #d1d9e0;
+  --diagram-node: #f6f8fa;
+  --diagram-muted: #d0d7de;
+  --diagram-text: #1f2328;
+  --diagram-line: #59636e;
+  --diagram-blocked: #cf222e;
+  --diagram-frontier: #0969da;
 }
 
 @theme inline {
@@ -29,4 +35,50 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: system-ui, sans-serif;
+}
+
+.diagram-node {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 6px 10px;
+  border: 1.5px solid var(--diagram-line);
+  border-radius: 4px;
+  background: var(--diagram-node);
+  color: var(--diagram-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.diagram-node p {
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.diagram-node.closed,
+.diagram-node.external {
+  background: var(--diagram-muted);
+}
+
+.diagram-node.external {
+  border-style: dashed;
+}
+
+.diagram-node.blocked {
+  border: 2.5px solid var(--diagram-blocked);
+}
+
+.diagram-node.frontier {
+  border: 4px solid var(--diagram-frontier);
+}
+
+.react-flow__edge-path {
+  stroke: var(--diagram-line);
+  stroke-width: 1.5;
+}
+
+.react-flow__arrowhead polyline {
+  stroke: var(--diagram-line);
+  fill: var(--diagram-line);
 }

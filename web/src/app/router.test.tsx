@@ -51,7 +51,7 @@ describe("router", () => {
     );
 
     fireEvent.click(await screen.findByRole("link", { name: "alpha" }));
-    expect(await screen.findByText("#12 Build")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Issues" })).toBeInTheDocument();
     expect(window.location.pathname).toBe("/repos/acme/widgets/flows/alpha");
 
     fireEvent.click(screen.getByRole("link", { name: "acme/widgets" }));

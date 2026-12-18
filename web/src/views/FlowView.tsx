@@ -6,6 +6,7 @@ import type { FlowTotals, Issue } from "../api/types";
 import { Card } from "../components/ui/card";
 import { NotFoundView } from "./NotFoundView";
 import { FlowSkeleton } from "./FlowSkeleton";
+import { FlowDiagram } from "./FlowDiagram";
 import { blockerText } from "./format";
 
 export function FlowView() {
@@ -34,6 +35,7 @@ export function FlowView() {
     <>
       {notice}
       <Counters totals={data.totals} />
+      <FlowDiagram graph={data.graph} />
       <IssueList issues={data.issues} />
     </>
   );

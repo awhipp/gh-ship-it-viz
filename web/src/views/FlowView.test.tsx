@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { FlowView } from "./FlowView";
 import * as format from "./format";
+import * as flowLayout from "./flowLayout";
 import { flowFixture } from "../test/fixtures";
+
+function issueList() {
+  return screen.getByRole("heading", { name: "Issues" }).closest("section") as HTMLElement;
+}
 
 function newClient() {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -40,9 +45,36 @@ describe("FlowView", () => {
 
     renderView(newClient());
 
-    expect(await screen.findByText("#12 Build")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Issues" })).toBeInTheDocument();
+    expect(within(issueList()).getByText("#12 Build")).toBeInTheDocument();
     expect(screen.getByText("Frontier ticket")).toBeInTheDocument();
     expect(screen.getByText("#12")).toBeInTheDocument();
+  });
+
+  it("draws the flow diagram with each node's external flag", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture())));
+
+    renderView(newClient());
+
+    expect(await screen.findByText("#7 Gate")).toBeInTheDocument();
+    expect(screen.getByText("#7 Gate").closest(".diagram-node")).toHaveClass("external");
+  });
+
+  it("lays out the diagram once when a refetch returns unchanged data", async () => {
+    const layout = vi.spyOn(flowLayout, "layoutGraph");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(flowFixture()))
+      .mockResolvedValueOnce(jsonResponse(flowFixture()));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+    await screen.findByText("#7 Gate");
+    await act(() => client.refetchQueries({ queryKey: ["flow", "acme", "widgets", "alpha"] }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(layout).toHaveBeenCalledTimes(1);
   });
 
   it("shows each blocker as its number and lowercase state", async () => {
@@ -119,7 +151,7 @@ describe("FlowView", () => {
 
     renderView(client);
 
-    expect(screen.getByText("#12 Build")).toBeInTheDocument();
+    expect(within(issueList()).getByText("#12 Build")).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets/flows/alpha", expect.anything());
   });
 
@@ -133,7 +165,7 @@ describe("FlowView", () => {
     const client = newClient();
 
     renderView(client);
-    await screen.findByText("#12 Build");
+    await screen.findByRole("heading", { name: "Issues" });
     const rendersBefore = blockerText.mock.calls.length;
     expect(rendersBefore).toBeGreaterThan(0);
     await act(() => client.refetchQueries({ queryKey: ["flow", "acme", "widgets", "alpha"] }));
