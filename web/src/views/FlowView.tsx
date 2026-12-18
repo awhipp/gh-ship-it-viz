@@ -35,7 +35,11 @@ export function FlowView() {
     <>
       {notice}
       <Counters totals={data.totals} />
-      <FlowDiagram graph={data.graph} />
+      {data.graph.nodes.length > 0 ? (
+        <FlowDiagram graph={data.graph} />
+      ) : (
+        <p className="mb-6 text-sm text-muted-foreground">No issues in this flow.</p>
+      )}
       <IssueList issues={data.issues} />
     </>
   );

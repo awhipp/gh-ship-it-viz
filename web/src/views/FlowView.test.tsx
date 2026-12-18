@@ -77,6 +77,15 @@ describe("FlowView", () => {
     expect(layout).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the empty-flow message in place of the diagram when the graph has no issues", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture({ graph: { nodes: [], edges: [] }, issues: [] }))));
+
+    renderView(newClient());
+
+    expect(await screen.findByText("No issues in this flow.")).toBeInTheDocument();
+    expect(document.querySelector(".react-flow")).not.toBeInTheDocument();
+  });
+
   it("shows each blocker as its number and lowercase state", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture())));
 
