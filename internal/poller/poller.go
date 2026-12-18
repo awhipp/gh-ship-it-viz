@@ -233,9 +233,52 @@ func (p *Poller) poll(ctx context.Context) bool {
 	p.mu.Lock()
 	p.found = found
 	p.cache.prune(found.Keys)
+	order, grouped := groupByRepo(found.Keys)
+	classifyAt := p.cfg.Now()
+	fullRead := map[string]bool{}
+	var probeTargets []probeTarget
+	for _, repo := range order {
+		directRead, needsProbe := p.cache.classifyRepo(repo, grouped[repo], found.Issues, classifyAt)
+		switch {
+		case directRead:
+			fullRead[repo] = true
+		case needsProbe:
+			since, _ := p.cache.repoLastReadAt(repo)
+			probeTargets = append(probeTargets, probeTarget{
+				Repository: repo,
+				Since:      since,
+			})
+		}
+	}
 	p.mu.Unlock()
 
-	limitErr := p.readRepos(ctx, found.Keys, found.Issues)
+	if len(probeTargets) > 0 && !p.gateClosed() {
+		changed, err := probeRepos(ctx, p.cfg.Runner, probeTargets)
+		if err != nil {
+			if isRateLimit(err) {
+				p.mu.Lock()
+				completed := p.cfg.Now()
+				p.snap.PollCompletedAt = &completed
+				p.snap.Banner = err.Error()
+				p.snap.BannerKind = snapshot.BannerRateLimit
+				p.closeGateLocked()
+				p.mu.Unlock()
+				p.nextAfterRateLimit(ctx)
+				return true
+			}
+			for _, t := range probeTargets {
+				fullRead[t.Repository] = true
+			}
+		} else {
+			for repo, didChange := range changed {
+				if didChange {
+					fullRead[repo] = true
+				}
+			}
+		}
+	}
+
+	limitErr := p.readRepos(ctx, found.Keys, found.Issues, fullRead)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -281,10 +324,11 @@ func groupByRepo(keys []discovery.Key) ([]string, map[string][]discovery.Key) {
 	return order, grouped
 }
 
-// readRepos reads every repository that has at least one flow needing a reread via flow.ReadBatch.
-// It waits on any existing in-flight read for a repository before starting remaining reads, skips
-// starting new calls while the gate is closed, and returns the first rate-limit error observed.
-func (p *Poller) readRepos(ctx context.Context, keys []discovery.Key, issues map[discovery.Key][]discovery.Issue) error {
+// readRepos reads every repository selected in fullRead that has at least one flow needing a reread
+// via flow.ReadBatch. It waits on any existing in-flight read for a repository before starting
+// remaining reads, skips starting new calls while the gate is closed, and returns the first
+// rate-limit error observed.
+func (p *Poller) readRepos(ctx context.Context, keys []discovery.Key, issues map[discovery.Key][]discovery.Issue, fullRead map[string]bool) error {
 	order, grouped := groupByRepo(keys)
 	waited := map[string]bool{}
 	for {
@@ -292,7 +336,7 @@ func (p *Poller) readRepos(ctx context.Context, keys []discovery.Key, issues map
 		var waitOn []*repoRead
 		var items []repoBatchItem
 		for _, repo := range order {
-			if waited[repo] {
+			if waited[repo] || !fullRead[repo] {
 				continue
 			}
 			repoKeys := grouped[repo]
@@ -352,6 +396,7 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) er
 	for i, item := range items {
 		reqs[i] = item.req
 	}
+	startedAt := p.cfg.Now().UTC().Truncate(time.Second)
 	results, err := flow.ReadBatch(ctx, p.cfg.Runner, reqs)
 	limited := isRateLimit(err)
 
@@ -381,6 +426,9 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) er
 					p.publishFlowLocked(k)
 				}
 				continue
+			}
+			if ctx.Err() == nil {
+				p.cache.setRepoLastRead(item.repo, startedAt)
 			}
 			for _, k := range item.active {
 				fres, exists := res.Flows[k.Slug]

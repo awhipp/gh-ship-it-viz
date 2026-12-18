@@ -225,7 +225,8 @@ func TestConcurrentRepoRequestsShareOneReadPerRepo(t *testing.T) {
 }
 
 func TestBackgroundPollAndRepoRequestShareOneRead(t *testing.T) {
-	p, rl, clk, _ := newRepoFixture(t)
+	p, rl, clk, fr := newRepoFixture(t)
+	fr.probeChanged = true
 	clk.now = clk.now.Add(61 * time.Second)
 	rl.holdRepo = "acme/api"
 	rl.started = make(chan struct{}, 2)
@@ -252,7 +253,8 @@ func TestBackgroundPollAndRepoRequestShareOneRead(t *testing.T) {
 }
 
 func TestBackgroundPollAndFlowRequestShareOneRead(t *testing.T) {
-	p, rl, clk, _ := newRepoFixture(t)
+	p, rl, clk, fr := newRepoFixture(t)
+	fr.probeChanged = true
 	clk.now = clk.now.Add(61 * time.Second)
 	rl.holdRepo = "acme/api"
 	rl.started = make(chan struct{}, 2)

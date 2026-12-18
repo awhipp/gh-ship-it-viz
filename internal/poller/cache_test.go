@@ -94,19 +94,34 @@ type cacheFakeRunner struct {
 	mapSearch   []searchFixtureItem
 	specSearch  []searchFixtureItem
 	flows       map[string]flowFixture
+	probes      map[string]probeFixture
 	repoReads   map[string]int
 	specReads   map[string]int
 	prReads     map[string]int
+	probeCalls  int
 	phase1Calls int
 }
 
 func newCacheFakeRunner() *cacheFakeRunner {
 	return &cacheFakeRunner{
 		flows:     map[string]flowFixture{},
+		probes:    map[string]probeFixture{},
 		repoReads: map[string]int{},
 		specReads: map[string]int{},
 		prReads:   map[string]int{},
 	}
+}
+
+func (r *cacheFakeRunner) setProbe(repo string, f probeFixture) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.probes[repo] = f
+}
+
+func (r *cacheFakeRunner) probeCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.probeCalls
 }
 
 func (r *cacheFakeRunner) setSearch(maps, specs []searchFixtureItem) {
@@ -172,6 +187,17 @@ func (r *cacheFakeRunner) Run(_ context.Context, args ...string) (ghrunner.Resul
 		specs := append([]searchFixtureItem(nil), r.specSearch...)
 		r.mu.Unlock()
 		return ghrunner.Result{Stdout: mustMarshalGraphQLSearch(maps, specs)}, nil
+	case "probe":
+		r.mu.Lock()
+		r.probeCalls++
+		probes := make(map[string]probeFixture, len(r.probes))
+		for k, v := range r.probes {
+			probes[k] = v
+		}
+		r.mu.Unlock()
+		return respondProbeBatch(parseProbeAliases(args), func(a probeAliasRef) probeFixture {
+			return probes[a.repo]
+		}, 0)
 	case "issues":
 		r.mu.Lock()
 		r.phase1Calls++
@@ -417,52 +443,84 @@ func TestCacheRereadsSettledFlowOnNewlyDiscoveredIssue(t *testing.T) {
 	}
 }
 
-func TestCacheRereadsUnsettledFlowEveryPoll(t *testing.T) {
+func TestCacheProbesUnsettledFlowAndAppliesSafetyNet(t *testing.T) {
 	const key = "acme/svc/beta"
 	mapItem := makeSearchItem("acme/svc", 10, "[beta] Map", "CLOSED", "2026-01-01T00:00:00Z")
 	specItem := makeSearchItem("acme/svc", 11, "[beta] Spec", "OPEN", "2026-01-02T00:00:00Z")
 
+	clk := &fakeClock{now: t0}
 	r := newCacheFakeRunner()
 	r.setSearch([]searchFixtureItem{mapItem}, []searchFixtureItem{specItem})
 	r.setFlow(key, flowFixture{issues: cacheIssuesUnsettledJSON, prs: cachePRsOpenJSON})
 
-	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
 	p.poll(context.Background())
 
 	f1 := findFlow(t, p.Snapshot(), key)
 	if f1.Stage == nil || *f1.Stage != stage.Implement {
 		t.Fatalf("poll 1 stage = %v, want %q", f1.Stage, stage.Implement)
 	}
+	if got := r.probeCount(); got != 0 {
+		t.Fatalf("poll 1 probes = %d, want 0", got)
+	}
 
-	// Discovery stays identical, but the unsettled flow must reread and pick up ticket edits.
+	// Poll 2 stays unchanged within the safety-net interval: probe only, zero flow reads.
+	clk.now = clk.now.Add(time.Minute)
+	p.poll(context.Background())
+	if got := r.probeCount(); got != 1 {
+		t.Fatalf("poll 2 probes = %d, want 1", got)
+	}
+	if got := r.readCount(key); got != 1 {
+		t.Fatalf("poll 2 reads = %d, want 1", got)
+	}
+
+	// Poll 3 reports an issue change via probe and picks up ticket edits.
+	clk.now = clk.now.Add(time.Minute)
+	r.setProbe("acme/svc", probeFixture{issueCount: 1})
 	r.setFlow(key, flowFixture{issues: cacheIssuesUnsettledUpdatedJSON, prs: cachePRsOpenJSON})
 	p.poll(context.Background())
 
 	if got := r.readCount(key); got != 2 {
-		t.Fatalf("poll 2 reads = %d, want 2", got)
+		t.Fatalf("poll 3 reads = %d, want 2", got)
 	}
-	f2 := findFlow(t, p.Snapshot(), key)
-	if f2.Stage == nil || *f2.Stage != stage.AwaitingMerge {
-		t.Errorf("poll 2 stage = %v, want %q", f2.Stage, stage.AwaitingMerge)
+	f3 := findFlow(t, p.Snapshot(), key)
+	if f3.Stage == nil || *f3.Stage != stage.AwaitingMerge {
+		t.Errorf("poll 3 stage = %v, want %q", f3.Stage, stage.AwaitingMerge)
 	}
 
-	// Still unsettled on poll 3.
+	// Poll 4 stays unchanged before 10m since poll 3's read-start timestamp: probe only.
+	r.setProbe("acme/svc", probeFixture{})
+	clk.now = t0.Add(12*time.Minute - time.Second)
 	p.poll(context.Background())
+	if got := r.probeCount(); got != 3 {
+		t.Fatalf("poll 4 probes = %d, want 3", got)
+	}
+	if got := r.readCount(key); got != 2 {
+		t.Fatalf("poll 4 reads = %d, want 2", got)
+	}
+
+	// Poll 5 reaches the 10-minute safety-net interval and forces a full read without probing.
+	clk.now = t0.Add(12 * time.Minute)
+	p.poll(context.Background())
+	if got := r.probeCount(); got != 3 {
+		t.Errorf("poll 5 probes = %d, want 3 (safety net reads directly)", got)
+	}
 	if got := r.readCount(key); got != 3 {
-		t.Errorf("poll 3 reads = %d, want 3", got)
+		t.Errorf("poll 5 reads = %d, want 3", got)
 	}
 }
 
-func TestCacheRereadsMergedClosedFlowWithOpenPR(t *testing.T) {
+func TestCacheProbesMergedClosedFlowWithOpenPR(t *testing.T) {
 	const key = "acme/app/alpha"
 	mapItem := makeSearchItem("acme/app", 1, "[alpha] Map", "CLOSED", "2026-01-01T00:00:00Z")
 	specItem := makeSearchItem("acme/app", 2, "[alpha] Spec", "CLOSED", "2026-01-02T00:00:00Z")
 
+	clk := &fakeClock{now: t0}
 	r := newCacheFakeRunner()
 	r.setSearch([]searchFixtureItem{mapItem}, []searchFixtureItem{specItem})
 	r.setFlow(key, flowFixture{issues: cacheIssuesSettledJSON, prs: cachePRsOpenJSON})
 
-	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
 	p.poll(context.Background())
 
 	f1 := findFlow(t, p.Snapshot(), key)
@@ -476,26 +534,38 @@ func TestCacheRereadsMergedClosedFlowWithOpenPR(t *testing.T) {
 		t.Errorf("poll 1 badges = %+v, want open PR badge", f1.Badges)
 	}
 
-	// Discovery is unchanged, but Merged/Closed with an OPEN PR is not settled.
+	// Unchanged probe skips the flow read while Merged/Closed with an OPEN PR remains unsettled.
+	clk.now = clk.now.Add(time.Minute)
 	p.poll(context.Background())
-	if got := r.readCount(key); got != 2 {
-		t.Fatalf("poll 2 reads = %d, want 2 while PR is OPEN", got)
+	if got := r.probeCount(); got != 1 {
+		t.Fatalf("poll 2 probes = %d, want 1", got)
+	}
+	if got := r.readCount(key); got != 1 {
+		t.Fatalf("poll 2 reads = %d, want 1 when probe reports no change", got)
 	}
 
-	// Once the PR merges, poll 3 reads the merged state and poll 4 skips the reread.
+	// Once the PR updates at or after repoLastRead and merges, poll 3 reads the merged state.
+	clk.now = clk.now.Add(time.Minute)
+	r.setProbe("acme/app", probeFixture{prUpdates: []string{t0.Format(time.RFC3339)}})
 	r.setFlow(key, flowFixture{issues: cacheIssuesSettledJSON, prs: cachePRsMergedJSON})
 	p.poll(context.Background())
-	if got := r.readCount(key); got != 3 {
-		t.Fatalf("poll 3 reads = %d, want 3", got)
+	if got := r.readCount(key); got != 2 {
+		t.Fatalf("poll 3 reads = %d, want 2", got)
 	}
 	f3 := findFlow(t, p.Snapshot(), key)
 	if f3.PullRequest == nil || f3.PullRequest.State != "MERGED" {
 		t.Fatalf("poll 3 pullRequest = %+v, want MERGED", f3.PullRequest)
 	}
 
+	// Now settled with unchanged discovery: poll 4 neither probes nor reads.
+	r.setProbe("acme/app", probeFixture{})
+	clk.now = clk.now.Add(time.Minute)
 	p.poll(context.Background())
-	if got := r.readCount(key); got != 3 {
-		t.Errorf("poll 4 reads = %d, want 3 after PR merged and flow settled", got)
+	if got := r.probeCount(); got != 2 {
+		t.Errorf("poll 4 probes = %d, want 2 after PR merged and flow settled", got)
+	}
+	if got := r.readCount(key); got != 2 {
+		t.Errorf("poll 4 reads = %d, want 2 after PR merged and flow settled", got)
 	}
 }
 
@@ -517,7 +587,9 @@ func TestCacheFailedRereadKeepsPreviousDataAndContinues(t *testing.T) {
 		p.poll(context.Background())
 		beforeBeta := findFlow(t, p.Snapshot(), betaKey)
 
-		// Poll 2 fails beta while alpha transitions to Merged/Closed.
+		// Poll 2 probes both repos as changed; beta fails while alpha transitions to Merged/Closed.
+		r.setProbe("acme/app", probeFixture{issueCount: 1})
+		r.setProbe("acme/svc", probeFixture{issueCount: 1})
 		r.setFlow(alphaKey, flowFixture{issues: cacheIssuesSettledJSON, prs: cachePRsMergedJSON})
 		r.setFlow(betaKey, flowFixture{err: errors.New("502 bad gateway")})
 		p.poll(context.Background())
@@ -541,7 +613,9 @@ func TestCacheFailedRereadKeepsPreviousDataAndContinues(t *testing.T) {
 			t.Errorf("beta did not preserve prior data on failed reread:\ngot  %+v\nwant %+v", beta2, wantBeta)
 		}
 
-		// Poll 3 succeeds for beta and clears readError.
+		// Poll 3 resets probes to unchanged; beta still retries directly because of its ReadError.
+		r.setProbe("acme/app", probeFixture{})
+		r.setProbe("acme/svc", probeFixture{})
 		r.setFlow(betaKey, flowFixture{issues: cacheIssuesUnsettledUpdatedJSON, prs: cachePRsOpenJSON})
 		p.poll(context.Background())
 

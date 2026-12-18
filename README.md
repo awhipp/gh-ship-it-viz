@@ -44,7 +44,7 @@ Each level has its own URL, and opening one loads it directly. A repository or f
 
 - The overview re-reads at the `--interval` rate.
 - The repository and flow views re-read their own flows every 60 seconds while they are open. They stop when you leave the page.
-- Each flow read is cached. A settled flow (merged or closed, with no open pull request) is re-read only when its discovery data changes.
+- Each flow read is cached. A settled flow (merged or closed, with no open pull request) is re-read only when its discovery data changes. Unchanged unsettled repositories are checked with a lightweight probe and receive a full read on change or every 10 minutes.
 - A GitHub rate-limit error pauses reads for every level at once. Each page keeps its last data, shows the rate-limit banner with the next poll time, and makes no GitHub calls until that time.
 
 ## Drift banner

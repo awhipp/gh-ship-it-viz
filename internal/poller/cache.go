@@ -11,6 +11,9 @@ import (
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
 
+// safetyNetInterval is how long an unsettled repository may rely on change probes before a full read.
+const safetyNetInterval = 10 * time.Minute
+
 type issueKey struct {
 	number int
 	label  string
@@ -31,12 +34,60 @@ type cacheEntry struct {
 
 // flowCache retains each discovered flow's last read in memory for the process lifetime.
 type flowCache struct {
-	mu      sync.Mutex
-	entries map[discovery.Key]cacheEntry
+	mu           sync.Mutex
+	entries      map[discovery.Key]cacheEntry
+	repoLastRead map[string]time.Time
 }
 
 func newFlowCache() *flowCache {
-	return &flowCache{entries: make(map[discovery.Key]cacheEntry)}
+	return &flowCache{
+		entries:      make(map[discovery.Key]cacheEntry),
+		repoLastRead: make(map[string]time.Time),
+	}
+}
+
+// repoLastReadAt returns the recorded start time of repo's last successful full read.
+func (c *flowCache) repoLastReadAt(repo string) (time.Time, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at, ok := c.repoLastRead[repo]
+	return at, ok
+}
+
+// setRepoLastRead records the start time of repo's latest successful full read.
+func (c *flowCache) setRepoLastRead(repo string, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.repoLastRead[repo] = at
+}
+
+// classifyRepo reports whether repo requires a direct full read or a lightweight change probe.
+// Repositories whose flows are all settled with unchanged discovery stamps and no read error return (false, false).
+func (c *flowCache) classifyRepo(repo string, keys []discovery.Key, discovered map[discovery.Key][]discovery.Issue, now time.Time) (directRead bool, needsProbe bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hasUnsettled := false
+	for _, k := range keys {
+		entry, ok := c.entries[k]
+		if !ok || entry.flow.ReadError != "" {
+			return true, false
+		}
+		if entry.settled {
+			if !stampsEqual(entry.stamps, buildStamps(discovered[k])) {
+				return true, false
+			}
+			continue
+		}
+		hasUnsettled = true
+	}
+	if hasUnsettled {
+		lastReadAt, ok := c.repoLastRead[repo]
+		if !ok || now.Sub(lastReadAt) >= safetyNetInterval {
+			return true, false
+		}
+		return false, true
+	}
+	return false, false
 }
 
 // needsReread reports whether k must be reread given its latest discovered map and spec issues.
@@ -128,17 +179,24 @@ func (c *flowCache) recordError(k discovery.Key, discovered []discovery.Issue, e
 	c.entries[k] = entry
 }
 
-// prune drops cached entries for flow keys absent from the latest discovery result.
+// prune drops cached entries and repoLastRead timestamps absent from the latest discovery result.
 func (c *flowCache) prune(keys []discovery.Key) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	keep := make(map[discovery.Key]struct{}, len(keys))
+	keepRepos := make(map[string]struct{}, len(keys))
 	for _, k := range keys {
 		keep[k] = struct{}{}
+		keepRepos[k.Repository] = struct{}{}
 	}
 	for k := range c.entries {
 		if _, ok := keep[k]; !ok {
 			delete(c.entries, k)
+		}
+	}
+	for repo := range c.repoLastRead {
+		if _, ok := keepRepos[repo]; !ok {
+			delete(c.repoLastRead, repo)
 		}
 	}
 }

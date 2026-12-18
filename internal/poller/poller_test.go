@@ -82,6 +82,8 @@ func graphqlPhase(query string) string {
 	switch {
 	case strings.Contains(query, ": search("):
 		return "discovery"
+	case strings.Contains(query, "issues(filterBy: {since:"):
+		return "probe"
 	case strings.Contains(query, "issues(first:"):
 		return "issues"
 	case strings.Contains(query, "issue(number:"):
@@ -282,6 +284,7 @@ type fakeRunner struct {
 	searchResult       *ghrunner.Result
 	useMapSpec         bool
 	useTruncatedSearch bool
+	probeChanged       bool
 	flowErrRepo        string
 	flowErr            error
 	rateLimitJSON      string
@@ -349,6 +352,13 @@ func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, er
 			return ghrunner.Result{Stdout: searchMapSpecGraphQLJSON}, nil
 		}
 		return ghrunner.Result{Stdout: searchGraphQLJSON}, nil
+	case "probe":
+		return respondProbeBatch(parseProbeAliases(args), func(probeAliasRef) probeFixture {
+			if f.probeChanged {
+				return probeFixture{issueCount: 1}
+			}
+			return probeFixture{}
+		}, 0)
 	case "issues":
 		return respondIssuesBatch(parseIssueAliases(args), func(repo string) ([]byte, *ghrunner.GraphQLError, error) {
 			if repo == f.flowErrRepo && f.flowErr != nil {
@@ -801,11 +811,13 @@ func TestPollStopsSubsequentBatchChunkAfterRateLimit(t *testing.T) {
 }
 
 func TestPollRateLimitKeepsCachedFlowData(t *testing.T) {
-	r := &fakeRunner{}
-	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
 	p.poll(context.Background())
 	before := p.Snapshot()
 
+	clk.now = clk.now.Add(safetyNetInterval)
 	r.flowErrRepo = "acme/api"
 	r.flowErr = errors.New("gh api graphql: API rate limit exceeded")
 	if !p.poll(context.Background()) {
