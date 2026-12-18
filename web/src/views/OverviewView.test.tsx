@@ -1,0 +1,86 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
+import { OverviewView } from "./OverviewView";
+import { overviewFixture } from "../test/fixtures";
+
+function newClient() {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+function renderView(client: QueryClient) {
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <OverviewView />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+describe("OverviewView", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("renders totals, stage counts, and the repository list", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(overviewFixture())));
+
+    renderView(newClient());
+
+    expect(await screen.findByText("acme/widgets")).toHaveAttribute("href", "/repos/acme/widgets");
+    expect(screen.getByText("open tickets")).toBeInTheDocument();
+    expect(screen.getByText("Flows by stage:")).toBeInTheDocument();
+    expect(screen.getByText("Plan 1")).toBeInTheDocument();
+    expect(screen.getByText("Implement 1")).toBeInTheDocument();
+    expect(screen.getByText(/Open tickets: 5/)).toBeInTheDocument();
+  });
+
+  it("shows a skeleton while the overview is pending", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(overviewFixture({ state: "pending" }))),
+    );
+
+    renderView(newClient());
+
+    expect(await screen.findByRole("status", { name: "Loading overview" })).toBeInTheDocument();
+    expect(screen.queryByText("acme/widgets")).not.toBeInTheDocument();
+  });
+
+  it("shows cached data at once and refetches in the background", () => {
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+    client.setQueryData(["overview"], overviewFixture());
+
+    renderView(client);
+
+    expect(screen.getByText("acme/widgets")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith("/api/overview", expect.anything());
+  });
+
+  it("keeps the last data and shows a notice when a refetch fails", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(overviewFixture()))
+      .mockResolvedValueOnce(jsonResponse({ error: "down" }, 500));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+    await screen.findByText("acme/widgets");
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("/api/overview returned 500");
+    expect(screen.getByText("acme/widgets")).toBeInTheDocument();
+  });
+});
