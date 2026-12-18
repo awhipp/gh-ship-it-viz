@@ -13,7 +13,6 @@ import (
 	"runtime"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
-	"github.com/awhipp/gh-ship-it-viz/internal/web"
 )
 
 // Listen binds the loopback interface on a free port.
@@ -55,21 +54,6 @@ func Handler(src Source, ui fs.FS) http.Handler {
 		}
 		w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		w.Write(body)
-	})
-	mux.HandleFunc("GET /vendor/dagre/{file}", func(w http.ResponseWriter, r *http.Request) {
-		// Only the browser build is served; the LICENSE and legal notice stay embedded.
-		file := r.PathValue("file")
-		if file != "dagre.min.js" {
-			http.NotFound(w, r)
-			return
-		}
-		body, err := fs.ReadFile(web.Vendor, "vendor/dagre/"+file)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Write(body)
 	})
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, _ *http.Request) {
