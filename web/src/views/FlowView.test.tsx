@@ -83,6 +83,19 @@ describe("FlowView", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("stops polling a flow that is not found", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async () => jsonResponse({ error: "not found" }, 404));
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderView(newClient());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("refetches a ready flow every 60 seconds", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async () => jsonResponse(flowFixture()));
