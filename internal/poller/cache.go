@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/discovery"
+	"github.com/awhipp/gh-ship-it-viz/internal/flow"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
@@ -47,6 +48,31 @@ func (c *flowCache) needsReread(k discovery.Key, discovered []discovery.Issue) b
 		return true
 	}
 	return !stampsEqual(entry.stamps, buildStamps(discovered))
+}
+
+// partitionRepo builds a flow.RepoRequest for repo and returns the keys requiring a reread.
+// Cached settled flows with no ReadError and unchanged discovery stamps are placed in SkipSlugs.
+func (c *flowCache) partitionRepo(repo string, keys []discovery.Key, discovered map[discovery.Key][]discovery.Issue) (flow.RepoRequest, []discovery.Key) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	req := flow.RepoRequest{
+		Repository: repo,
+		Slugs:      make([]string, 0, len(keys)),
+	}
+	var active []discovery.Key
+	for _, k := range keys {
+		req.Slugs = append(req.Slugs, k.Slug)
+		entry, ok := c.entries[k]
+		if ok && entry.settled && entry.flow.ReadError == "" && stampsEqual(entry.stamps, buildStamps(discovered[k])) {
+			if req.SkipSlugs == nil {
+				req.SkipSlugs = map[string]bool{}
+			}
+			req.SkipSlugs[k.Slug] = true
+			continue
+		}
+		active = append(active, k)
+	}
+	return req, active
 }
 
 // get returns the cached flow snapshot and its warnings.

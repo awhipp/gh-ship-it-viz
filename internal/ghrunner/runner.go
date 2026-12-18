@@ -61,10 +61,6 @@ func allowed(args []string) bool {
 	switch args[0] {
 	case "api":
 		return apiReadOnly(args[1:])
-	case "issue", "pr":
-		return args[1] == "list"
-	case "search":
-		return args[1] == "issues"
 	}
 	return false
 }

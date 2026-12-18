@@ -514,10 +514,10 @@ func TestReadBatchThreePhaseGroupingAndDedup(t *testing.T) {
 		t.Fatalf("calls = %d, want 3 (phase 1, 2, 3)", len(runner.calls))
 	}
 
-	// Verify parity with legacy Read for flow-a.
-	legacy, err := Read(context.Background(), &fakeRunner{issueFile: "issues_full.json", prFile: "prs_open_synced.json"}, "acme/api", "flow-a")
+	// Verify parity with classifyFlow for flow-a.
+	legacy, err := classifyFlow("acme/api", "flow-a", loadRawIssuesFixture(t, "issues_full.json"), loadRawPRsFixture(t, "prs_open_synced.json"), false)
 	if err != nil {
-		t.Fatalf("legacy Read: %v", err)
+		t.Fatalf("classifyFlow: %v", err)
 	}
 	flowA := got["acme/api"].Flows["flow-a"]
 	if flowA.Map == nil || flowA.Map.Number != legacy.Map.Number ||

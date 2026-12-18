@@ -1,7 +1,6 @@
 package flow
 
 import (
-	"context"
 	"reflect"
 	"testing"
 )
@@ -86,9 +85,9 @@ func TestParseBlockedBy(t *testing.T) {
 
 func TestReadBlockersAndFrontierFixtures(t *testing.T) {
 	t.Run("lowest open ticket with all blockers closed wins over blocked lower open ticket", func(t *testing.T) {
-		got, err := Read(context.Background(), &fakeRunner{issueFile: "issues_blockers.json"}, "acme/api", "flow-blk")
+		got, err := classifyFlow("acme/api", "flow-blk", loadRawIssuesFixture(t, "issues_blockers.json"), nil, false)
 		if err != nil {
-			t.Fatalf("Read: %v", err)
+			t.Fatalf("classifyFlow: %v", err)
 		}
 
 		if want := []int{10, 11, 12, 13, 14}; !reflect.DeepEqual(issueNumbers(got.Tickets), want) {
@@ -143,9 +142,9 @@ func TestReadBlockersAndFrontierFixtures(t *testing.T) {
 	})
 
 	t.Run("no frontier when every open ticket has an open blocker", func(t *testing.T) {
-		got, err := Read(context.Background(), &fakeRunner{issueFile: "issues_all_blocked.json"}, "acme/api", "flow-stuck")
+		got, err := classifyFlow("acme/api", "flow-stuck", loadRawIssuesFixture(t, "issues_all_blocked.json"), nil, false)
 		if err != nil {
-			t.Fatalf("Read: %v", err)
+			t.Fatalf("classifyFlow: %v", err)
 		}
 
 		if n := frontierCount(got.Tickets); n != 0 {
@@ -163,9 +162,9 @@ func TestReadBlockersAndFrontierFixtures(t *testing.T) {
 	})
 
 	t.Run("ticket with no blockers qualifies as frontier when lowest open", func(t *testing.T) {
-		got, err := Read(context.Background(), &fakeRunner{issueFile: "issues_unblocked_first.json"}, "acme/api", "flow-open")
+		got, err := classifyFlow("acme/api", "flow-open", loadRawIssuesFixture(t, "issues_unblocked_first.json"), nil, false)
 		if err != nil {
-			t.Fatalf("Read: %v", err)
+			t.Fatalf("classifyFlow: %v", err)
 		}
 
 		if n := frontierCount(got.Tickets); n != 1 {
@@ -178,9 +177,9 @@ func TestReadBlockersAndFrontierFixtures(t *testing.T) {
 	})
 
 	t.Run("closed tickets never carry frontier", func(t *testing.T) {
-		got, err := Read(context.Background(), &fakeRunner{issueFile: "issues_closed_merged.json", prFile: "prs_states.json"}, "octocat/tools", "flow-b")
+		got, err := classifyFlow("octocat/tools", "flow-b", loadRawIssuesFixture(t, "issues_closed_merged.json"), loadRawPRsFixture(t, "prs_states.json"), false)
 		if err != nil {
-			t.Fatalf("Read: %v", err)
+			t.Fatalf("classifyFlow: %v", err)
 		}
 
 		if n := frontierCount(got.Tickets); n != 0 {

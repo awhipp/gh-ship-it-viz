@@ -128,9 +128,9 @@ func TestAllowed(t *testing.T) {
 		{"api graphql short equals empty typed field", []string{"api", "graphql", "-f", "query={ viewer { login } }", "-F="}, false},
 		{"api graphql bundled include short equals empty typed field", []string{"api", "graphql", "-f", "query={ viewer { login } }", "-iF="}, false},
 		{"api graphql bundled include multi-i short equals empty typed field", []string{"api", "graphql", "-f", "query={ viewer { login } }", "-iiF="}, false},
-		{"issue list", []string{"issue", "list", "--repo", "a/b"}, true},
-		{"search issues", []string{"search", "issues", "--owner", "a"}, true},
-		{"pr list", []string{"pr", "list", "--head", "feat/x"}, true},
+		{"issue list", []string{"issue", "list", "--repo", "a/b"}, false},
+		{"search issues", []string{"search", "issues", "--owner", "a"}, false},
+		{"pr list", []string{"pr", "list", "--head", "feat/x"}, false},
 		{"issue create", []string{"issue", "create", "--title", "x"}, false},
 		{"issue edit", []string{"issue", "edit", "1", "--add-label", "x"}, false},
 		{"pr merge", []string{"pr", "merge", "1"}, false},
@@ -153,6 +153,9 @@ func TestRunRejectsWithoutStartingGH(t *testing.T) {
 		name string
 		args []string
 	}{
+		{"issue list", []string{"issue", "list", "--repo", "a/b"}},
+		{"search issues", []string{"search", "issues", "--owner", "a"}},
+		{"pr list", []string{"pr", "list", "--head", "feat/x"}},
 		{"issue create", []string{"issue", "create", "--title", "x"}},
 		{"graphql mutation", []string{"api", "graphql", "-f", "query=mutation { addStar { id } }"}},
 		{"graphql subscription", []string{"api", "graphql", "-f", "query=subscription { issues { id } }"}},

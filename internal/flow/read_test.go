@@ -1,57 +1,10 @@
 package flow
 
 import (
-	"context"
-	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 )
-
-type fakeRunner struct {
-	calls     [][]string
-	issueFile string
-	prFile    string
-	issueErr  error
-	prErr     error
-	issueExit int
-	issueOut  string
-}
-
-func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
-	f.calls = append(f.calls, args)
-	if len(args) > 0 && args[0] == "issue" {
-		if f.issueErr != nil {
-			return ghrunner.Result{}, f.issueErr
-		}
-		if f.issueExit != 0 {
-			return ghrunner.Result{ExitCode: f.issueExit, Stderr: []byte(f.issueOut)}, nil
-		}
-		body, err := os.ReadFile(filepath.Join("testdata", f.issueFile))
-		if err != nil {
-			return ghrunner.Result{}, err
-		}
-		return ghrunner.Result{Stdout: body}, nil
-	}
-	if len(args) > 0 && args[0] == "pr" {
-		if f.prErr != nil {
-			return ghrunner.Result{}, f.prErr
-		}
-		if f.prFile == "" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		body, err := os.ReadFile(filepath.Join("testdata", f.prFile))
-		if err != nil {
-			return ghrunner.Result{}, err
-		}
-		return ghrunner.Result{Stdout: body}, nil
-	}
-	return ghrunner.Result{}, errors.New("unexpected gh call")
-}
 
 func issueNumbers(issues []Issue) []int {
 	nums := make([]int, 0, len(issues))
@@ -61,40 +14,10 @@ func issueNumbers(issues []Issue) []int {
 	return nums
 }
 
-func TestReadFullFlowPartitionCountsAndCommands(t *testing.T) {
-	runner := &fakeRunner{
-		issueFile: "issues_full.json",
-		prFile:    "prs_open_synced.json",
-	}
-
-	got, err := Read(context.Background(), runner, "acme/api", "flow-a")
+func TestClassifyFlowFullPartitionCounts(t *testing.T) {
+	got, err := classifyFlow("acme/api", "flow-a", loadRawIssuesFixture(t, "issues_full.json"), loadRawPRsFixture(t, "prs_open_synced.json"), false)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
-	}
-
-	if len(runner.calls) != 2 {
-		t.Fatalf("gh calls = %d, want 2", len(runner.calls))
-	}
-	wantIssueArgs := []string{
-		"issue", "list",
-		"--repo", "acme/api",
-		"--search", "[flow-a] in:title",
-		"--state", "all",
-		"--limit", "1000",
-		"--json", "number,title,url,body,labels,state,stateReason,blockedBy",
-	}
-	if !reflect.DeepEqual(runner.calls[0], wantIssueArgs) {
-		t.Errorf("issue list args = %q, want %q", runner.calls[0], wantIssueArgs)
-	}
-	wantPRArgs := []string{
-		"pr", "list",
-		"--repo", "acme/api",
-		"--head", "feat/flow-a",
-		"--state", "all",
-		"--json", "number,state,url,body,headRefOid",
-	}
-	if !reflect.DeepEqual(runner.calls[1], wantPRArgs) {
-		t.Errorf("pr list args = %q, want %q", runner.calls[1], wantPRArgs)
+		t.Fatalf("classifyFlow: %v", err)
 	}
 
 	if got.Map == nil || got.Map.Number != 1 {
@@ -130,15 +53,10 @@ func TestReadFullFlowPartitionCountsAndCommands(t *testing.T) {
 	}
 }
 
-func TestReadMapAndSpecSelection(t *testing.T) {
-	runner := &fakeRunner{
-		issueFile: "issues_selection.json",
-		prFile:    "prs_states.json",
-	}
-
-	got, err := Read(context.Background(), runner, "acme/api", "flow-sel")
+func TestClassifyFlowMapAndSpecSelection(t *testing.T) {
+	got, err := classifyFlow("acme/api", "flow-sel", loadRawIssuesFixture(t, "issues_selection.json"), loadRawPRsFixture(t, "prs_states.json"), false)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("classifyFlow: %v", err)
 	}
 
 	if got.Map == nil || got.Map.Number != 6 {
@@ -155,19 +73,12 @@ func TestReadMapAndSpecSelection(t *testing.T) {
 	}
 }
 
-func TestReadWithoutBranchSkipsPRList(t *testing.T) {
-	runner := &fakeRunner{
-		issueFile: "issues_no_branch.json",
-	}
-
-	got, err := Read(context.Background(), runner, "octocat/tools", "flow-nobranch")
+func TestClassifyFlowWithoutBranchSkipsPR(t *testing.T) {
+	got, err := classifyFlow("octocat/tools", "flow-nobranch", loadRawIssuesFixture(t, "issues_no_branch.json"), nil, false)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("classifyFlow: %v", err)
 	}
 
-	if len(runner.calls) != 1 {
-		t.Fatalf("gh calls = %d, want 1 (pr list must be skipped)", len(runner.calls))
-	}
 	if got.Branch != "" {
 		t.Errorf("branch = %q, want empty", got.Branch)
 	}
@@ -176,7 +87,8 @@ func TestReadWithoutBranchSkipsPRList(t *testing.T) {
 	}
 }
 
-func TestReadPullRequestSelectionAndStale(t *testing.T) {
+func TestClassifyFlowPullRequestSelectionAndStale(t *testing.T) {
+	rawIssues := loadRawIssuesFixture(t, "issues_full.json")
 	tests := []struct {
 		name      string
 		prFile    string
@@ -192,14 +104,9 @@ func TestReadPullRequestSelectionAndStale(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			runner := &fakeRunner{
-				issueFile: "issues_full.json",
-				prFile:    tt.prFile,
-			}
-
-			got, err := Read(context.Background(), runner, "acme/api", "flow-a")
+			got, err := classifyFlow("acme/api", "flow-a", rawIssues, loadRawPRsFixture(t, tt.prFile), false)
 			if err != nil {
-				t.Fatalf("Read: %v", err)
+				t.Fatalf("classifyFlow: %v", err)
 			}
 
 			if got.PullRequest == nil {
@@ -214,14 +121,11 @@ func TestReadPullRequestSelectionAndStale(t *testing.T) {
 	}
 }
 
-func TestReadWarnsOnTruncatedIssueList(t *testing.T) {
-	runner := &fakeRunner{
-		issueFile: "issues_truncated.json",
-	}
-
-	got, err := Read(context.Background(), runner, "acme/big", "flow-big")
+func TestClassifyFlowWarnsOnTruncatedIssueList(t *testing.T) {
+	rawIssues := loadRawIssuesFixture(t, "issues_truncated.json")
+	got, err := classifyFlow("acme/big", "flow-big", rawIssues, nil, true)
 	if err != nil {
-		t.Fatalf("Read: %v", err)
+		t.Fatalf("classifyFlow: %v", err)
 	}
 
 	if len(got.Warnings) != 1 {
@@ -232,30 +136,4 @@ func TestReadWarnsOnTruncatedIssueList(t *testing.T) {
 			t.Errorf("warning %q does not name %q", got.Warnings[0], want)
 		}
 	}
-}
-
-func TestReadReturnsErrors(t *testing.T) {
-	t.Run("issue list runner error", func(t *testing.T) {
-		_, err := Read(context.Background(), &fakeRunner{issueErr: errors.New("network down")}, "acme/api", "flow-a")
-		if err == nil || !strings.Contains(err.Error(), "network down") {
-			t.Errorf("err = %v, want network down", err)
-		}
-	})
-
-	t.Run("issue list non-zero exit", func(t *testing.T) {
-		_, err := Read(context.Background(), &fakeRunner{issueExit: 1, issueOut: "HTTP 500"}, "acme/api", "flow-a")
-		if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
-			t.Errorf("err = %v, want HTTP 500", err)
-		}
-	})
-
-	t.Run("pr list error", func(t *testing.T) {
-		_, err := Read(context.Background(), &fakeRunner{
-			issueFile: "issues_full.json",
-			prErr:     errors.New("pr query failed"),
-		}, "acme/api", "flow-a")
-		if err == nil || !strings.Contains(err.Error(), "pr query failed") {
-			t.Errorf("err = %v, want pr query failed", err)
-		}
-	})
 }

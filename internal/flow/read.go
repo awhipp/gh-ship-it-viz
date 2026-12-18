@@ -1,17 +1,11 @@
 package flow
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
-
-	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 )
-
-const issueLimit = 1000
 
 const (
 	labelMap       = "ship-it:map"
@@ -94,49 +88,6 @@ type rawPR struct {
 	HeadRefOid string `json:"headRefOid"`
 }
 
-// Read fetches a flow's issues and, when its spec names a branch, its branch pull request.
-func Read(ctx context.Context, runner ghrunner.Runner, repo, slug string) (Result, error) {
-	out, err := runner.Run(ctx,
-		"issue", "list",
-		"--repo", repo,
-		"--search", fmt.Sprintf("[%s] in:title", slug),
-		"--state", "all",
-		"--limit", strconv.Itoa(issueLimit),
-		"--json", "number,title,url,body,labels,state,stateReason,blockedBy",
-	)
-	if err := commandError("gh issue list", out, err); err != nil {
-		return Result{}, err
-	}
-	var rawIssues []rawIssue
-	if err := json.Unmarshal(out.Stdout, &rawIssues); err != nil {
-		return Result{}, fmt.Errorf("gh issue list: decode: %w", err)
-	}
-
-	res, err := classifyFlow(repo, slug, rawIssues, nil, len(rawIssues) == issueLimit)
-	if err != nil {
-		return Result{}, err
-	}
-	if res.Branch == "" {
-		return res, nil
-	}
-
-	prOut, err := runner.Run(ctx,
-		"pr", "list",
-		"--repo", repo,
-		"--head", res.Branch,
-		"--state", "all",
-		"--json", "number,state,url,body,headRefOid",
-	)
-	if err := commandError("gh pr list", prOut, err); err != nil {
-		return Result{}, err
-	}
-	var rawPRs []rawPR
-	if err := json.Unmarshal(prOut.Stdout, &rawPRs); err != nil {
-		return Result{}, fmt.Errorf("gh pr list: decode: %w", err)
-	}
-	return classifyFlow(repo, slug, rawIssues, rawPRs, len(rawIssues) == issueLimit)
-}
-
 func classifyFlow(repo, slug string, rawIssues []rawIssue, rawPRs []rawPR, truncated bool) (Result, error) {
 	issues := make([]Issue, 0, len(rawIssues))
 	for _, ri := range rawIssues {
@@ -145,7 +96,7 @@ func classifyFlow(repo, slug string, rawIssues []rawIssue, rawPRs []rawPR, trunc
 		}
 		iss, err := toIssue(ri)
 		if err != nil {
-			return Result{}, fmt.Errorf("gh issue list: issue %d blockedBy: %w", ri.Number, err)
+			return Result{}, fmt.Errorf("issue %d blockedBy: %w", ri.Number, err)
 		}
 		issues = append(issues, iss)
 	}
@@ -171,7 +122,7 @@ func classifyIssues(repo, slug string, issues []Issue, truncated bool) Result {
 	if truncated {
 		res.Warnings = append(res.Warnings, fmt.Sprintf(
 			"issue list for flow %s/%s returned %d results; results may be truncated",
-			repo, slug, issueLimit))
+			repo, slug, len(issues)))
 	}
 
 	var maps, specs []Issue
@@ -328,14 +279,4 @@ func prStateRank(state string) int {
 	default:
 		return 0
 	}
-}
-
-func commandError(name string, out ghrunner.Result, err error) error {
-	if err != nil {
-		return fmt.Errorf("%s: %w", name, err)
-	}
-	if out.ExitCode != 0 {
-		return fmt.Errorf("%s: %s", name, strings.TrimSpace(string(out.Stderr)))
-	}
-	return nil
 }
