@@ -28,14 +28,13 @@ func mustReadFixture(parts ...string) []byte {
 }
 
 var (
-	searchJSON        = mustReadFixture("..", "discovery", "testdata", "search_poll.json")
-	searchMapJSON     = mustReadFixture("..", "discovery", "testdata", "search_map.json")
-	searchSpecJSON    = mustReadFixture("..", "discovery", "testdata", "search_spec.json")
-	issuesFullJSON    = mustReadFixture("..", "flow", "testdata", "issues_full.json")
-	issuesClosedJSON  = mustReadFixture("..", "flow", "testdata", "issues_closed_merged.json")
-	issuesTruncJSON   = mustReadFixture("..", "flow", "testdata", "issues_truncated.json")
-	prsOpenSyncedJSON = mustReadFixture("..", "flow", "testdata", "prs_open_synced.json")
-	prsStatesJSON     = mustReadFixture("..", "flow", "testdata", "prs_states.json")
+	searchGraphQLJSON        = mustReadFixture("..", "discovery", "testdata", "graphql_poll.json")
+	searchMapSpecGraphQLJSON = mustReadFixture("..", "discovery", "testdata", "graphql_map_spec.json")
+	issuesFullJSON           = mustReadFixture("..", "flow", "testdata", "issues_full.json")
+	issuesClosedJSON         = mustReadFixture("..", "flow", "testdata", "issues_closed_merged.json")
+	issuesTruncJSON          = mustReadFixture("..", "flow", "testdata", "issues_truncated.json")
+	prsOpenSyncedJSON        = mustReadFixture("..", "flow", "testdata", "prs_open_synced.json")
+	prsStatesJSON            = mustReadFixture("..", "flow", "testdata", "prs_states.json")
 )
 
 // fakeClock is a fake Now and Wait. Each Wait advances it and stops Run after stopAfter waits.
@@ -57,12 +56,13 @@ func (c *fakeClock) Wait(ctx context.Context, d time.Duration) bool {
 	return ctx.Err() == nil
 }
 
-// fakeRunner serves recorded fixtures for owners, discovery search, flow issue list, and pr list.
-// The owners call advances the clock by cost, which models a slow poll.
+// fakeRunner serves recorded fixtures for owners, GraphQL discovery, flow issue list, and pr list.
+// The GraphQL discovery call advances the clock by cost, which models a slow poll.
 type fakeRunner struct {
 	clock              *fakeClock
 	cost               time.Duration
 	searchErr          error
+	searchResult       *ghrunner.Result
 	useMapSpec         bool
 	flowErrRepo        string
 	flowErrSlug        string
@@ -70,6 +70,7 @@ type fakeRunner struct {
 	truncateRepo       string
 	rateLimitJSON      string
 	rateLimitFails     bool
+	orgCalls           atomic.Int32
 	inFlight           atomic.Int32
 	maxDiscoveryFlight atomic.Int32
 }
@@ -86,7 +87,7 @@ func argValue(args []string, flag string) string {
 func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
 	n := f.inFlight.Add(1)
 	defer f.inFlight.Add(-1)
-	if args[0] == "api" || args[0] == "search" {
+	if args[0] == "api" {
 		for {
 			m := f.maxDiscoveryFlight.Load()
 			if n <= m || f.maxDiscoveryFlight.CompareAndSwap(m, n) {
@@ -97,30 +98,29 @@ func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, er
 
 	switch args[0] {
 	case "api":
-		if f.clock != nil {
-			f.clock.now = f.clock.now.Add(f.cost)
-		}
 		if args[1] == "rate_limit" {
 			if f.rateLimitFails {
 				return ghrunner.Result{Stderr: []byte("HTTP 500"), ExitCode: 1}, nil
 			}
 			return ghrunner.Result{Stdout: []byte(f.rateLimitJSON)}, nil
 		}
-		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
-	case "search":
-		if f.searchErr != nil {
-			return ghrunner.Result{}, f.searchErr
-		}
-		if f.useMapSpec {
-			if argValue(args, "--label") == "ship-it:spec" {
-				return ghrunner.Result{Stdout: searchSpecJSON}, nil
+		if args[1] == "graphql" {
+			if f.clock != nil {
+				f.clock.now = f.clock.now.Add(f.cost)
 			}
-			return ghrunner.Result{Stdout: searchMapJSON}, nil
+			if f.searchErr != nil {
+				return ghrunner.Result{}, f.searchErr
+			}
+			if f.searchResult != nil {
+				return *f.searchResult, nil
+			}
+			if f.useMapSpec {
+				return ghrunner.Result{Stdout: searchMapSpecGraphQLJSON}, nil
+			}
+			return ghrunner.Result{Stdout: searchGraphQLJSON}, nil
 		}
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		return ghrunner.Result{Stdout: searchJSON}, nil
+		f.orgCalls.Add(1)
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
 	case "issue":
 		repo := argValue(args, "--repo")
 		search := argValue(args, "--search")
@@ -343,7 +343,7 @@ func TestPollDerivesStageBadgesAndSpecStateReason(t *testing.T) {
 		{"number": 8, "title": "[flow-a] Bug: prepared", "url": "https://github.com/acme/api/issues/8", "body": "", "labels": [{"name": "ship-it:bug"}, {"name": "ship-it:ticket"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}}
 	]`
 
-	searchOne := `[{"repository":{"nameWithOwner":"acme/api"},"number":5,"title":"[flow-a] Map","url":"https://github.com/acme/api/issues/5","state":"CLOSED","updatedAt":"2026-01-01T00:00:00Z"}]`
+	searchOne := `{"data":{"c0":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"repository":{"nameWithOwner":"acme/api"},"number":5,"title":"[flow-a] Map","url":"https://github.com/acme/api/issues/5","state":"CLOSED","updatedAt":"2026-01-01T00:00:00Z","labels":{"nodes":[{"name":"ship-it:map"}]}}]}}}`
 
 	tests := []struct {
 		name            string
@@ -421,12 +421,10 @@ type stageFixtureRunner struct {
 func (r *stageFixtureRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
 	switch args[0] {
 	case "api":
-		return ghrunner.Result{Stdout: []byte("")}, nil
-	case "search":
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
+		if args[1] == "graphql" {
+			return ghrunner.Result{Stdout: []byte(r.searchJSON)}, nil
 		}
-		return ghrunner.Result{Stdout: []byte(r.searchJSON)}, nil
+		return ghrunner.Result{Stdout: []byte("")}, nil
 	case "issue":
 		return ghrunner.Result{Stdout: []byte(r.issuesJSON)}, nil
 	case "pr":
@@ -452,20 +450,29 @@ func TestPollPropagatesFlowTruncationWarning(t *testing.T) {
 	}
 }
 
-// flowSearchJSON returns discovery results for flows f1 through fn in acme/api.
-func flowSearchJSON(n int) ([]byte, error) {
-	items := make([]map[string]any, 0, n)
+// flowSearchGraphQLJSON returns GraphQL discovery results for flows f1 through fn in acme/api.
+func flowSearchGraphQLJSON(n int) ([]byte, error) {
+	nodes := make([]map[string]any, 0, n)
 	for i := 1; i <= n; i++ {
-		items = append(items, map[string]any{
+		nodes = append(nodes, map[string]any{
 			"repository": map[string]string{"nameWithOwner": "acme/api"},
 			"number":     i,
 			"title":      fmt.Sprintf("[f%d] Map", i),
 			"url":        fmt.Sprintf("https://github.com/acme/api/issues/%d", i),
 			"state":      "OPEN",
 			"updatedAt":  "2026-01-01T00:00:00Z",
+			"labels":     map[string]any{"nodes": []map[string]string{{"name": "ship-it:map"}}},
 		})
 	}
-	return json.Marshal(items)
+	return json.Marshal(map[string]any{
+		"data": map[string]any{
+			"c0": map[string]any{
+				"issueCount": n,
+				"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": ""},
+				"nodes":      nodes,
+			},
+		},
+	})
 }
 
 // gatedReadRunner serves eight flows. The read for f1 fails with a rate-limit error only after
@@ -479,16 +486,14 @@ type gatedReadRunner struct {
 func (g *gatedReadRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
 	switch args[0] {
 	case "api":
+		if args[1] == "graphql" {
+			body, err := flowSearchGraphQLJSON(8)
+			if err != nil {
+				return ghrunner.Result{}, err
+			}
+			return ghrunner.Result{Stdout: body}, nil
+		}
 		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
-	case "search":
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		body, err := flowSearchJSON(8)
-		if err != nil {
-			return ghrunner.Result{}, err
-		}
-		return ghrunner.Result{Stdout: body}, nil
 	case "issue":
 		if strings.HasPrefix(argValue(args, "--search"), "[f1] ") {
 			<-g.started
@@ -542,16 +547,14 @@ type rateLimitEveryReadRunner struct {
 func (r *rateLimitEveryReadRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
 	switch args[0] {
 	case "api":
+		if args[1] == "graphql" {
+			body, err := flowSearchGraphQLJSON(9)
+			if err != nil {
+				return ghrunner.Result{}, err
+			}
+			return ghrunner.Result{Stdout: body}, nil
+		}
 		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
-	case "search":
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		body, err := flowSearchJSON(9)
-		if err != nil {
-			return ghrunner.Result{}, err
-		}
-		return ghrunner.Result{Stdout: body}, nil
 	case "issue":
 		search := argValue(args, "--search")
 		r.mu.Lock()
@@ -642,7 +645,7 @@ func TestDiscoveryRateLimitKeepsPreviousSnapshot(t *testing.T) {
 	p.poll(context.Background())
 	before := p.Snapshot()
 
-	r.searchErr = errors.New("gh search issues: HTTP 429")
+	r.searchErr = errors.New("gh api graphql: HTTP 429")
 	if !p.poll(context.Background()) {
 		t.Fatal("poll() = false, want a rate-limited poll")
 	}
@@ -723,5 +726,50 @@ func TestRunStartsNextPollOneIntervalAfterStartOrImmediately(t *testing.T) {
 				t.Errorf("max concurrent gh calls during discovery = %d, want 1 (polls must not overlap)", n)
 			}
 		})
+	}
+}
+
+func TestPollCachesOrganizationsForTenMinutes(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	p.poll(context.Background())
+	if got := r.orgCalls.Load(); got != 1 {
+		t.Fatalf("org calls after first poll = %d, want 1", got)
+	}
+
+	clk.now = clk.now.Add(10*time.Minute - time.Second)
+	p.poll(context.Background())
+	if got := r.orgCalls.Load(); got != 1 {
+		t.Errorf("org calls within 10m TTL = %d, want 1", got)
+	}
+
+	clk.now = clk.now.Add(time.Second)
+	p.poll(context.Background())
+	if got := r.orgCalls.Load(); got != 2 {
+		t.Errorf("org calls after 10m TTL = %d, want 2", got)
+	}
+}
+
+func TestDiscoveryGraphQLRateLimitClosesGateAndSetsBanner(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+	p.poll(context.Background())
+
+	r.searchResult = &ghrunner.Result{
+		ExitCode: 1,
+		Stdout:   []byte(`{"errors":[{"type":"RATE_LIMITED","path":["c0"],"message":"API rate limit exceeded"}]}`),
+	}
+	if !p.poll(context.Background()) {
+		t.Fatal("poll() = false, want a rate-limited poll")
+	}
+	got := p.Snapshot()
+	if got.BannerKind != snapshot.BannerRateLimit || !strings.Contains(got.Banner, "RATE_LIMITED") {
+		t.Errorf("banner = %q kind %q, want rate-limit banner with RATE_LIMITED", got.Banner, got.BannerKind)
+	}
+	if !p.gateClosed() {
+		t.Error("gateClosed() = false, want shared gate closed")
 	}
 }

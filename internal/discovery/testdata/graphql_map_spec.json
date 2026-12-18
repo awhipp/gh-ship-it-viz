@@ -1,0 +1,58 @@
+{
+  "data": {
+    "c0": {
+      "issueCount": 5,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": ""
+      },
+      "nodes": [
+        {
+          "repository": {"nameWithOwner": "octocat/tools"},
+          "number": 3,
+          "title": "[flow-a] Map for tools",
+          "url": "https://github.com/octocat/tools/issues/3",
+          "state": "OPEN",
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "labels": {"nodes": [{"name": "ship-it:map"}]}
+        },
+        {
+          "repository": {"nameWithOwner": "acme/api"},
+          "number": 7,
+          "title": "[flow-c] Map for api",
+          "url": "https://github.com/acme/api/issues/7",
+          "state": "CLOSED",
+          "updatedAt": "2026-01-02T00:00:00Z",
+          "labels": {"nodes": [{"name": "ship-it:map"}]}
+        },
+        {
+          "repository": {"nameWithOwner": "octocat/tools"},
+          "number": 4,
+          "title": "[flow-a] Spec for tools",
+          "url": "https://github.com/octocat/tools/issues/4",
+          "state": "OPEN",
+          "updatedAt": "2026-01-03T00:00:00Z",
+          "labels": {"nodes": [{"name": "ship-it:spec"}]}
+        },
+        {
+          "repository": {"nameWithOwner": "octocat/tools"},
+          "number": 5,
+          "title": "[flow-b] Spec for tools",
+          "url": "https://github.com/octocat/tools/issues/5",
+          "state": "OPEN",
+          "updatedAt": "2026-01-04T00:00:00Z",
+          "labels": {"nodes": [{"name": "ship-it:spec"}]}
+        },
+        {
+          "repository": {"nameWithOwner": "octocat/tools"},
+          "number": 6,
+          "title": "Plain title without a slug",
+          "url": "https://github.com/octocat/tools/issues/6",
+          "state": "OPEN",
+          "updatedAt": "2026-01-05T00:00:00Z",
+          "labels": {"nodes": [{"name": "ship-it:spec"}]}
+        }
+      ]
+    }
+  }
+}

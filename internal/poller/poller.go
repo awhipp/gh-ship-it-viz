@@ -29,9 +29,10 @@ type Config struct {
 
 // Poller runs discovery and flow reads on an interval, serves scoped reads, and publishes the latest snapshot.
 type Poller struct {
-	cfg   Config
-	cache *flowCache
-	mu    sync.Mutex
+	cfg        Config
+	cache      *flowCache
+	ownerCache *discovery.OwnerCache
+	mu         sync.Mutex
 	snap  snapshot.Snapshot
 	// found is the latest discovery result. Guarded by mu.
 	found discovery.Result
@@ -59,7 +60,13 @@ func New(cfg Config) *Poller {
 	}
 	snap := snapshot.Pending{}.Snapshot()
 	snap.IntervalSeconds = int(cfg.Interval / time.Second)
-	return &Poller{cfg: cfg, cache: newFlowCache(), snap: snap, inflight: map[discovery.Key]*flowRead{}}
+	return &Poller{
+		cfg:        cfg,
+		cache:      newFlowCache(),
+		ownerCache: discovery.NewOwnerCache(cfg.Now),
+		snap:       snap,
+		inflight:   map[discovery.Key]*flowRead{},
+	}
 }
 
 // Snapshot returns the latest published snapshot.
@@ -150,7 +157,7 @@ func (p *Poller) poll(ctx context.Context) bool {
 	if p.gateClosed() {
 		return false
 	}
-	owners, err := discovery.Owners(ctx, p.cfg.Runner, p.cfg.Login)
+	owners, err := p.ownerCache.Get(ctx, p.cfg.Runner, p.cfg.Login)
 	var found discovery.Result
 	if err == nil {
 		found, err = discovery.Discover(ctx, p.cfg.Runner, owners)

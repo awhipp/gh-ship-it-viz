@@ -288,7 +288,7 @@ func TestReadCycleAfterRetryClearsRateLimitBannerOnly(t *testing.T) {
 
 func TestReadCycleLeavesDiscoveryErrorBannerUnchanged(t *testing.T) {
 	p, _, clk, fr := newRepoFixture(t)
-	fr.searchErr = errors.New("gh search issues: network down")
+	fr.searchErr = errors.New("gh api graphql: network down")
 	p.poll(context.Background())
 	banner := p.Snapshot().Banner
 	fr.searchErr = nil

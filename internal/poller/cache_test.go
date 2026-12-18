@@ -50,11 +50,32 @@ func makeSearchItem(repo string, number int, title, state, updatedAt string) sea
 	return item
 }
 
-func mustMarshalSearch(items []searchFixtureItem) []byte {
-	if items == nil {
-		items = []searchFixtureItem{}
+func mustMarshalGraphQLSearch(maps, specs []searchFixtureItem) []byte {
+	nodes := make([]map[string]any, 0, len(maps)+len(specs))
+	appendItems := func(items []searchFixtureItem, label string) {
+		for _, item := range items {
+			nodes = append(nodes, map[string]any{
+				"repository": map[string]string{"nameWithOwner": item.Repository.NameWithOwner},
+				"number":     item.Number,
+				"title":      item.Title,
+				"url":        item.URL,
+				"state":      item.State,
+				"updatedAt":  item.UpdatedAt,
+				"labels":     map[string]any{"nodes": []map[string]string{{"name": label}}},
+			})
+		}
 	}
-	b, err := json.Marshal(items)
+	appendItems(maps, "ship-it:map")
+	appendItems(specs, "ship-it:spec")
+	b, err := json.Marshal(map[string]any{
+		"data": map[string]any{
+			"c0": map[string]any{
+				"issueCount": len(nodes),
+				"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": ""},
+				"nodes":      nodes,
+			},
+		},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -136,17 +157,14 @@ func recordMax(dst *atomic.Int32, n int32) {
 func (r *cacheFakeRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
 	switch args[0] {
 	case "api":
-		return ghrunner.Result{Stdout: []byte("")}, nil
-	case "search":
-		r.mu.Lock()
-		var items []searchFixtureItem
-		if argValue(args, "--label") == "ship-it:spec" {
-			items = r.specSearch
-		} else {
-			items = r.mapSearch
+		if args[1] == "graphql" {
+			r.mu.Lock()
+			maps := append([]searchFixtureItem(nil), r.mapSearch...)
+			specs := append([]searchFixtureItem(nil), r.specSearch...)
+			r.mu.Unlock()
+			return ghrunner.Result{Stdout: mustMarshalGraphQLSearch(maps, specs)}, nil
 		}
-		r.mu.Unlock()
-		return ghrunner.Result{Stdout: mustMarshalSearch(items)}, nil
+		return ghrunner.Result{Stdout: []byte("")}, nil
 	case "issue":
 		n := r.inFlight.Add(1)
 		defer r.inFlight.Add(-1)
