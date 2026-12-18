@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 )
 
 // ErrNotAllowed reports an invocation outside the read-only allowlist.
 var ErrNotAllowed = errors.New("gh invocation not in read-only allowlist")
+
+var disallowedGraphQLKeyword = regexp.MustCompile(`(?i)\b(mutation|subscription)\b`)
 
 // Result is the captured output and exit status of one gh call.
 type Result struct {
@@ -66,9 +69,17 @@ func allowed(args []string) bool {
 	return false
 }
 
-// apiReadOnly rejects method flags other than GET and field flags, which make gh send a POST.
-// Prefix matches also cover the attached (-ftitle=x) and equals (--field=x) forms.
+// apiReadOnly rejects --input on all api calls, delegates graphql calls to graphqlReadOnly,
+// and on REST api calls rejects method flags other than GET and all field flags (including attached and equals forms).
 func apiReadOnly(args []string) bool {
+	for _, a := range args {
+		if a == "--input" || strings.HasPrefix(a, "--input=") {
+			return false
+		}
+	}
+	if endpoint, ok := apiEndpoint(args); ok && endpoint == "graphql" {
+		return graphqlReadOnly(args)
+	}
 	for i, a := range args {
 		switch {
 		case (a == "-X" || a == "--method") && i+1 < len(args) && strings.EqualFold(args[i+1], "GET"):
@@ -76,10 +87,120 @@ func apiReadOnly(args []string) bool {
 		case strings.HasPrefix(a, "-X"), strings.HasPrefix(a, "--method"):
 			return false
 		case strings.HasPrefix(a, "-f"), strings.HasPrefix(a, "-F"),
-			strings.HasPrefix(a, "--field"), strings.HasPrefix(a, "--raw-field"),
-			strings.HasPrefix(a, "--input"):
+			strings.HasPrefix(a, "--field"), strings.HasPrefix(a, "--raw-field"):
 			return false
 		}
 	}
 	return true
+}
+
+func apiEndpoint(args []string) (string, bool) {
+	var endpoint string
+	found := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			rest := args[i+1:]
+			if len(rest) == 1 && !found {
+				return rest[0], true
+			}
+			if len(rest) == 0 && found {
+				return endpoint, true
+			}
+			return "", false
+		}
+		if isValueFlag(a) {
+			i++
+			continue
+		}
+		if len(a) > 1 && strings.HasPrefix(a, "-") {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		endpoint = a
+		found = true
+	}
+	return endpoint, found
+}
+
+// gh api graphql sends POST, which remains read-only here because mutation and subscription documents are rejected.
+func graphqlReadOnly(args []string) bool {
+	queryCount := 0
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if val, typed, next, matched, ok := fieldValue(args, i); matched {
+			if !ok {
+				return false
+			}
+			if typed {
+				if strings.HasPrefix(val, "query=") {
+					return false
+				}
+				if _, v, hasEq := strings.Cut(val, "="); hasEq && strings.HasPrefix(v, "@") {
+					return false
+				}
+			} else if doc, isQuery := strings.CutPrefix(val, "query="); isQuery {
+				queryCount++
+				if queryCount > 1 || disallowedGraphQLKeyword.MatchString(doc) {
+					return false
+				}
+			}
+			i = next
+			continue
+		}
+		if a == "--method" || strings.HasPrefix(a, "-X") || strings.HasPrefix(a, "--method=") {
+			return false
+		}
+		if isValueFlag(a) {
+			i++
+			continue
+		}
+	}
+	return queryCount == 1
+}
+
+func isValueFlag(a string) bool {
+	switch a {
+	case "-f", "-F", "--raw-field", "--field",
+		"-X", "--method", "--input",
+		"-H", "--header",
+		"-q", "--jq",
+		"-t", "--template",
+		"--cache", "--hostname",
+		"-p", "--preview":
+		return true
+	}
+	return false
+}
+
+func fieldValue(args []string, i int) (val string, typed bool, next int, matched bool, ok bool) {
+	a := args[i]
+	switch {
+	case a == "-f" || a == "--raw-field":
+		if i+1 >= len(args) || args[i+1] == "" {
+			return "", false, i, true, false
+		}
+		return args[i+1], false, i + 1, true, true
+	case strings.HasPrefix(a, "-f"):
+		return strings.TrimPrefix(a, "-f"), false, i, true, true
+	case strings.HasPrefix(a, "--raw-field="):
+		v := strings.TrimPrefix(a, "--raw-field=")
+		return v, false, i, true, v != ""
+	case a == "-F" || a == "--field":
+		if i+1 >= len(args) || args[i+1] == "" {
+			return "", true, i, true, false
+		}
+		return args[i+1], true, i + 1, true, true
+	case strings.HasPrefix(a, "-F"):
+		return strings.TrimPrefix(a, "-F"), true, i, true, true
+	case strings.HasPrefix(a, "--field="):
+		v := strings.TrimPrefix(a, "--field=")
+		return v, true, i, true, v != ""
+	}
+	return "", false, i, false, false
 }
