@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router";
 import { overviewRefetchInterval, useOverview } from "../api/overview";
 import type { Overview } from "../api/types";
+import { AboutPopover } from "./AboutPopover";
+import { useNow } from "./useNow";
 
 export function TopBar() {
   const { data, dataUpdatedAt } = useOverview();
@@ -32,7 +33,10 @@ export function TopBar() {
           )}
         </nav>
       </div>
-      <span className="text-sm text-muted-foreground">{pollStatus(data, dataUpdatedAt, now)}</span>
+      <div className="flex items-center gap-4">
+        <span className="text-sm text-muted-foreground">{pollStatus(data, dataUpdatedAt, now)}</span>
+        <AboutPopover owners={data?.owners ?? []} />
+      </div>
     </header>
   );
 }
@@ -44,11 +48,3 @@ function pollStatus(data: Overview | undefined, updatedAt: number, now: number):
   return `Updated ${agoSeconds}s ago · next in ${nextSeconds}s`;
 }
 
-function useNow(intervalMs: number): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
-  return now;
-}

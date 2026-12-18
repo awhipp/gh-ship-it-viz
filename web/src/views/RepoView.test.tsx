@@ -47,7 +47,7 @@ describe("RepoView", () => {
     expect(screen.getByText("Implement 1")).toBeInTheDocument();
     expect(screen.getByText("PR open")).toBeInTheDocument();
     expect(screen.getByText("Review 1")).toBeInTheDocument();
-    expect(screen.getByText("gh: rate limited")).toBeInTheDocument();
+    expect(screen.getByText("gh: rate limited")).toHaveAttribute("data-variant", "warning");
   });
 
   it("navigates to a flow client-side without a document request", async () => {

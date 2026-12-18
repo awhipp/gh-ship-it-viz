@@ -3,6 +3,7 @@ import { useParams } from "react-router";
 import { isNotFound } from "../api/client";
 import { useFlow } from "../api/flow";
 import type { FlowTotals, Issue } from "../api/types";
+import { Banner } from "../components/Banner";
 import { Card } from "../components/ui/card";
 import { NotFoundView } from "./NotFoundView";
 import { FlowSkeleton } from "./FlowSkeleton";
@@ -34,6 +35,11 @@ export function FlowView() {
   return (
     <>
       {notice}
+      {data.readError && (
+        <Banner variant="warning" className="mb-4">
+          {data.readError}
+        </Banner>
+      )}
       <Counters totals={data.totals} />
       {data.graph.nodes.length > 0 ? (
         <FlowDiagram graph={data.graph} />

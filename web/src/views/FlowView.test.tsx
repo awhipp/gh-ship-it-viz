@@ -51,6 +51,14 @@ describe("FlowView", () => {
     expect(screen.getByText("#12")).toBeInTheDocument();
   });
 
+  it("shows the flow read error as a warning banner", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture({ readError: "gh: unavailable" }))));
+
+    renderView(newClient());
+
+    expect(await screen.findByText("gh: unavailable")).toHaveAttribute("data-variant", "warning");
+  });
+
   it("draws the flow diagram with each node's external flag", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture())));
 

@@ -14,11 +14,22 @@ export interface Totals extends Counts {
   repos: number;
 }
 
+export interface Drift {
+  status: "current" | "changed" | "unavailable";
+  pinnedVersion: string;
+  latestVersion?: string;
+}
+
 export interface Overview {
   state: "pending" | "ready";
   intervalSeconds: number;
   pollCompletedAt: string | null;
   nextPollAt: string | null;
+  banner: string;
+  bannerKind: string;
+  warnings: string[];
+  drift: Drift;
+  owners: string[];
   totals: Totals;
   repositories: RepoSummary[];
 }

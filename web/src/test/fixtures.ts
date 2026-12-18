@@ -24,6 +24,11 @@ export function overviewFixture(overrides: Partial<Overview> = {}): Overview {
     intervalSeconds: 30,
     pollCompletedAt: "2026-12-18T10:00:00Z",
     nextPollAt: "2026-12-18T10:00:30Z",
+    banner: "",
+    bannerKind: "",
+    warnings: [],
+    drift: { status: "current", pinnedVersion: "v1.0.0" },
+    owners: ["acme"],
     totals: {
       repos: 1,
       activeFlows: 2,

@@ -19,3 +19,7 @@ export function groupHeading(group: StageGroup): string {
 export function blockerText(blocker: Blocker): string {
   return `#${blocker.number} (${blocker.state.toLowerCase()})`;
 }
+
+export function clock(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleTimeString() : "-";
+}

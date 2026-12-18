@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router";
 import { isNotFound } from "../api/client";
 import { useRepo } from "../api/repo";
 import type { FlowCard, StageGroup } from "../api/types";
+import { Banner } from "../components/Banner";
 import { Badge } from "../components/ui/badge";
 import { Card } from "../components/ui/card";
 import { NotFoundView } from "./NotFoundView";
@@ -73,7 +74,11 @@ function FlowLink({ flow, repository }: { flow: FlowCard; repository: string }) 
           ))}
         </p>
       )}
-      {flow.readError && <p className="mt-2 text-sm">{flow.readError}</p>}
+      {flow.readError && (
+        <Banner variant="warning" className="mt-2">
+          {flow.readError}
+        </Banner>
+      )}
     </Card>
   );
 }
