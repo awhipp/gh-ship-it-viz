@@ -47,14 +47,26 @@ describe("TopBar", () => {
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
   });
 
-  it("navigates back to the overview client-side from the breadcrumb", () => {
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  it("navigates back to the overview client-side from the breadcrumb", async () => {
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
     const client = new QueryClient();
     client.setQueryData(["overview"], overviewFixture());
 
-    renderBar(client, "/repos/acme/widgets");
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/repos/acme/widgets"]}>
+          <Routes>
+            <Route path="/repos/:owner/:repo" element={<TopBar />} />
+            <Route path="/" element={<p>overview level</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
 
     expect(fireEvent.click(screen.getByRole("link", { name: "Overview" }))).toBe(false);
+    expect(await screen.findByText("overview level")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("ticks the poll status every second", () => {

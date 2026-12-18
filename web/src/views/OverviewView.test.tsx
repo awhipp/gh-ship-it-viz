@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { OverviewView } from "./OverviewView";
 import * as format from "./format";
 import { overviewFixture } from "../test/fixtures";
@@ -14,7 +14,10 @@ function renderView(client: QueryClient) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <OverviewView />
+        <Routes>
+          <Route path="/" element={<OverviewView />} />
+          <Route path="/repos/:owner/:repo" element={<p>repo level</p>} />
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -46,11 +49,14 @@ describe("OverviewView", () => {
   });
 
   it("navigates to a repo client-side from its row", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(overviewFixture())));
+    const fetchMock = vi.fn(async () => jsonResponse(overviewFixture()));
+    vi.stubGlobal("fetch", fetchMock);
 
     renderView(newClient());
 
     expect(fireEvent.click(await screen.findByText("acme/widgets"))).toBe(false);
+    expect(await screen.findByText("repo level")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("shows a skeleton while the overview is pending", async () => {
