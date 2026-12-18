@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,11 +49,32 @@ func makeSearchItem(repo string, number int, title, state, updatedAt string) sea
 	return item
 }
 
-func mustMarshalSearch(items []searchFixtureItem) []byte {
-	if items == nil {
-		items = []searchFixtureItem{}
+func mustMarshalGraphQLSearch(maps, specs []searchFixtureItem) []byte {
+	nodes := make([]map[string]any, 0, len(maps)+len(specs))
+	appendItems := func(items []searchFixtureItem, label string) {
+		for _, item := range items {
+			nodes = append(nodes, map[string]any{
+				"repository": map[string]string{"nameWithOwner": item.Repository.NameWithOwner},
+				"number":     item.Number,
+				"title":      item.Title,
+				"url":        item.URL,
+				"state":      item.State,
+				"updatedAt":  item.UpdatedAt,
+				"labels":     map[string]any{"nodes": []map[string]string{{"name": label}}},
+			})
+		}
 	}
-	b, err := json.Marshal(items)
+	appendItems(maps, "ship-it:map")
+	appendItems(specs, "ship-it:spec")
+	b, err := json.Marshal(map[string]any{
+		"data": map[string]any{
+			"c0": map[string]any{
+				"issueCount": len(nodes),
+				"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": ""},
+				"nodes":      nodes,
+			},
+		},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -67,27 +87,41 @@ type flowFixture struct {
 	err    error
 }
 
-// cacheFakeRunner serves programmable discovery search results and recorded flow fixtures,
-// while tracking flow read counts and in-flight gh calls safely across goroutines.
+// cacheFakeRunner serves programmable discovery search results and recorded flow fixtures over GraphQL,
+// while tracking repository issue, spec-body, and PR read counts safely across goroutines.
 type cacheFakeRunner struct {
 	mu          sync.Mutex
 	mapSearch   []searchFixtureItem
 	specSearch  []searchFixtureItem
 	flows       map[string]flowFixture
-	issueReads  map[string]int
+	probes      map[string]probeFixture
+	repoReads   map[string]int
+	specReads   map[string]int
 	prReads     map[string]int
-	onIssueRead func(ctx context.Context, key string)
-
-	inFlight  atomic.Int32
-	maxFlight atomic.Int32
+	probeCalls  int
+	phase1Calls int
 }
 
 func newCacheFakeRunner() *cacheFakeRunner {
 	return &cacheFakeRunner{
-		flows:      map[string]flowFixture{},
-		issueReads: map[string]int{},
-		prReads:    map[string]int{},
+		flows:     map[string]flowFixture{},
+		probes:    map[string]probeFixture{},
+		repoReads: map[string]int{},
+		specReads: map[string]int{},
+		prReads:   map[string]int{},
 	}
+}
+
+func (r *cacheFakeRunner) setProbe(repo string, f probeFixture) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.probes[repo] = f
+}
+
+func (r *cacheFakeRunner) probeCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.probeCalls
 }
 
 func (r *cacheFakeRunner) setSearch(maps, specs []searchFixtureItem) {
@@ -103,102 +137,111 @@ func (r *cacheFakeRunner) setFlow(key string, f flowFixture) {
 	r.flows[key] = f
 }
 
+func (r *cacheFakeRunner) fixtureForRepoLocked(repo string) (flowFixture, bool) {
+	prefix := repo + "/"
+	for k, f := range r.flows {
+		if strings.HasPrefix(k, prefix) {
+			return f, true
+		}
+	}
+	return flowFixture{}, false
+}
+
 func (r *cacheFakeRunner) readCount(key string) int {
+	repo := key
+	if idx := strings.LastIndexByte(key, '/'); idx >= 0 {
+		repo = key[:idx]
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.issueReads[key]
+	return r.repoReads[repo]
 }
 
 func (r *cacheFakeRunner) prReadCount(key string) int {
+	repo := key
+	if idx := strings.LastIndexByte(key, '/'); idx >= 0 {
+		repo = key[:idx]
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.prReads[key]
+	return r.prReads[repo]
 }
 
-func slugFromSearchArg(search string) string {
-	start := strings.IndexByte(search, '[')
-	end := strings.IndexByte(search, ']')
-	if start >= 0 && end > start {
-		return search[start+1 : end]
+func (r *cacheFakeRunner) phase1Count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.phase1Calls
+}
+
+func (r *cacheFakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
+	if args[0] != "api" {
+		return ghrunner.Result{}, errors.New("unexpected gh command")
 	}
-	return ""
-}
-
-func recordMax(dst *atomic.Int32, n int32) {
-	for {
-		m := dst.Load()
-		if n <= m || dst.CompareAndSwap(m, n) {
-			return
-		}
-	}
-}
-
-func (r *cacheFakeRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
-	switch args[0] {
-	case "api":
+	if args[1] != "graphql" {
 		return ghrunner.Result{Stdout: []byte("")}, nil
-	case "search":
-		r.mu.Lock()
-		var items []searchFixtureItem
-		if argValue(args, "--label") == "ship-it:spec" {
-			items = r.specSearch
-		} else {
-			items = r.mapSearch
-		}
-		r.mu.Unlock()
-		return ghrunner.Result{Stdout: mustMarshalSearch(items)}, nil
-	case "issue":
-		n := r.inFlight.Add(1)
-		defer r.inFlight.Add(-1)
-		recordMax(&r.maxFlight, n)
-
-		repo := argValue(args, "--repo")
-		slug := slugFromSearchArg(argValue(args, "--search"))
-		key := repo + "/" + slug
-
-		r.mu.Lock()
-		r.issueReads[key]++
-		f, ok := r.flows[key]
-		hook := r.onIssueRead
-		r.mu.Unlock()
-
-		if hook != nil {
-			hook(ctx, key)
-		}
-		if !ok {
-			return ghrunner.Result{}, fmt.Errorf("no issue fixture for %s", key)
-		}
-		if f.err != nil {
-			return ghrunner.Result{}, f.err
-		}
-		return ghrunner.Result{Stdout: f.issues}, nil
-	case "pr":
-		n := r.inFlight.Add(1)
-		defer r.inFlight.Add(-1)
-		recordMax(&r.maxFlight, n)
-
-		repo := argValue(args, "--repo")
-		head := argValue(args, "--head")
-		slug := strings.TrimPrefix(head, "feat/")
-		key := repo + "/" + slug
-
-		r.mu.Lock()
-		r.prReads[key]++
-		f, ok := r.flows[key]
-		r.mu.Unlock()
-
-		if !ok {
-			return ghrunner.Result{}, fmt.Errorf("no pr fixture for %s", key)
-		}
-		if f.err != nil {
-			return ghrunner.Result{}, f.err
-		}
-		if len(f.prs) == 0 {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		return ghrunner.Result{Stdout: f.prs}, nil
 	}
-	return ghrunner.Result{}, errors.New("unexpected gh command")
+	switch graphqlPhase(graphqlVars(args)["query"]) {
+	case "discovery":
+		r.mu.Lock()
+		maps := append([]searchFixtureItem(nil), r.mapSearch...)
+		specs := append([]searchFixtureItem(nil), r.specSearch...)
+		r.mu.Unlock()
+		return ghrunner.Result{Stdout: mustMarshalGraphQLSearch(maps, specs)}, nil
+	case "probe":
+		r.mu.Lock()
+		r.probeCalls++
+		probes := make(map[string]probeFixture, len(r.probes))
+		for k, v := range r.probes {
+			probes[k] = v
+		}
+		r.mu.Unlock()
+		return respondProbeBatch(parseProbeAliases(args), func(a probeAliasRef) probeFixture {
+			return probes[a.repo]
+		}, 0)
+	case "issues":
+		r.mu.Lock()
+		r.phase1Calls++
+		r.mu.Unlock()
+		return respondIssuesBatch(parseIssueAliases(args), func(repo string) ([]byte, *ghrunner.GraphQLError, error) {
+			r.mu.Lock()
+			r.repoReads[repo]++
+			f, ok := r.fixtureForRepoLocked(repo)
+			r.mu.Unlock()
+			if !ok {
+				return nil, nil, fmt.Errorf("no issue fixture for %s", repo)
+			}
+			if f.err != nil {
+				return nil, &ghrunner.GraphQLError{Type: "INTERNAL", Message: f.err.Error()}, nil
+			}
+			return f.issues, nil, nil
+		})
+	case "specs":
+		return respondSpecsBatch(parseSpecAliases(args), func(repo string) ([]byte, error) {
+			r.mu.Lock()
+			r.specReads[repo]++
+			f, ok := r.fixtureForRepoLocked(repo)
+			r.mu.Unlock()
+			if !ok {
+				return nil, fmt.Errorf("no issue fixture for %s", repo)
+			}
+			return f.issues, nil
+		})
+	case "prs":
+		return respondPRsBatch(parsePRAliases(args), func(repo, _ string) ([]byte, error) {
+			r.mu.Lock()
+			r.prReads[repo]++
+			f, ok := r.fixtureForRepoLocked(repo)
+			r.mu.Unlock()
+			if !ok {
+				return nil, fmt.Errorf("no pr fixture for %s", repo)
+			}
+			if len(f.prs) == 0 {
+				return []byte("[]"), nil
+			}
+			return f.prs, nil
+		})
+	}
+	return ghrunner.Result{}, errors.New("unexpected graphql query")
 }
 
 func findFlow(t *testing.T, snap snapshot.Snapshot, key string) snapshot.Flow {
@@ -400,52 +443,84 @@ func TestCacheRereadsSettledFlowOnNewlyDiscoveredIssue(t *testing.T) {
 	}
 }
 
-func TestCacheRereadsUnsettledFlowEveryPoll(t *testing.T) {
+func TestCacheProbesUnsettledFlowAndAppliesSafetyNet(t *testing.T) {
 	const key = "acme/svc/beta"
 	mapItem := makeSearchItem("acme/svc", 10, "[beta] Map", "CLOSED", "2026-01-01T00:00:00Z")
 	specItem := makeSearchItem("acme/svc", 11, "[beta] Spec", "OPEN", "2026-01-02T00:00:00Z")
 
+	clk := &fakeClock{now: t0}
 	r := newCacheFakeRunner()
 	r.setSearch([]searchFixtureItem{mapItem}, []searchFixtureItem{specItem})
 	r.setFlow(key, flowFixture{issues: cacheIssuesUnsettledJSON, prs: cachePRsOpenJSON})
 
-	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
 	p.poll(context.Background())
 
 	f1 := findFlow(t, p.Snapshot(), key)
 	if f1.Stage == nil || *f1.Stage != stage.Implement {
 		t.Fatalf("poll 1 stage = %v, want %q", f1.Stage, stage.Implement)
 	}
+	if got := r.probeCount(); got != 0 {
+		t.Fatalf("poll 1 probes = %d, want 0", got)
+	}
 
-	// Discovery stays identical, but the unsettled flow must reread and pick up ticket edits.
+	// Poll 2 stays unchanged within the safety-net interval: probe only, zero flow reads.
+	clk.now = clk.now.Add(time.Minute)
+	p.poll(context.Background())
+	if got := r.probeCount(); got != 1 {
+		t.Fatalf("poll 2 probes = %d, want 1", got)
+	}
+	if got := r.readCount(key); got != 1 {
+		t.Fatalf("poll 2 reads = %d, want 1", got)
+	}
+
+	// Poll 3 reports an issue change via probe and picks up ticket edits.
+	clk.now = clk.now.Add(time.Minute)
+	r.setProbe("acme/svc", probeFixture{issueCount: 1})
 	r.setFlow(key, flowFixture{issues: cacheIssuesUnsettledUpdatedJSON, prs: cachePRsOpenJSON})
 	p.poll(context.Background())
 
 	if got := r.readCount(key); got != 2 {
-		t.Fatalf("poll 2 reads = %d, want 2", got)
+		t.Fatalf("poll 3 reads = %d, want 2", got)
 	}
-	f2 := findFlow(t, p.Snapshot(), key)
-	if f2.Stage == nil || *f2.Stage != stage.AwaitingMerge {
-		t.Errorf("poll 2 stage = %v, want %q", f2.Stage, stage.AwaitingMerge)
+	f3 := findFlow(t, p.Snapshot(), key)
+	if f3.Stage == nil || *f3.Stage != stage.AwaitingMerge {
+		t.Errorf("poll 3 stage = %v, want %q", f3.Stage, stage.AwaitingMerge)
 	}
 
-	// Still unsettled on poll 3.
+	// Poll 4 stays unchanged before 10m since poll 3's read-start timestamp: probe only.
+	r.setProbe("acme/svc", probeFixture{})
+	clk.now = t0.Add(12*time.Minute - time.Second)
 	p.poll(context.Background())
+	if got := r.probeCount(); got != 3 {
+		t.Fatalf("poll 4 probes = %d, want 3", got)
+	}
+	if got := r.readCount(key); got != 2 {
+		t.Fatalf("poll 4 reads = %d, want 2", got)
+	}
+
+	// Poll 5 reaches the 10-minute safety-net interval and forces a full read without probing.
+	clk.now = t0.Add(12 * time.Minute)
+	p.poll(context.Background())
+	if got := r.probeCount(); got != 3 {
+		t.Errorf("poll 5 probes = %d, want 3 (safety net reads directly)", got)
+	}
 	if got := r.readCount(key); got != 3 {
-		t.Errorf("poll 3 reads = %d, want 3", got)
+		t.Errorf("poll 5 reads = %d, want 3", got)
 	}
 }
 
-func TestCacheRereadsMergedClosedFlowWithOpenPR(t *testing.T) {
+func TestCacheProbesMergedClosedFlowWithOpenPR(t *testing.T) {
 	const key = "acme/app/alpha"
 	mapItem := makeSearchItem("acme/app", 1, "[alpha] Map", "CLOSED", "2026-01-01T00:00:00Z")
 	specItem := makeSearchItem("acme/app", 2, "[alpha] Spec", "CLOSED", "2026-01-02T00:00:00Z")
 
+	clk := &fakeClock{now: t0}
 	r := newCacheFakeRunner()
 	r.setSearch([]searchFixtureItem{mapItem}, []searchFixtureItem{specItem})
 	r.setFlow(key, flowFixture{issues: cacheIssuesSettledJSON, prs: cachePRsOpenJSON})
 
-	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
 	p.poll(context.Background())
 
 	f1 := findFlow(t, p.Snapshot(), key)
@@ -459,26 +534,38 @@ func TestCacheRereadsMergedClosedFlowWithOpenPR(t *testing.T) {
 		t.Errorf("poll 1 badges = %+v, want open PR badge", f1.Badges)
 	}
 
-	// Discovery is unchanged, but Merged/Closed with an OPEN PR is not settled.
+	// Unchanged probe skips the flow read while Merged/Closed with an OPEN PR remains unsettled.
+	clk.now = clk.now.Add(time.Minute)
 	p.poll(context.Background())
-	if got := r.readCount(key); got != 2 {
-		t.Fatalf("poll 2 reads = %d, want 2 while PR is OPEN", got)
+	if got := r.probeCount(); got != 1 {
+		t.Fatalf("poll 2 probes = %d, want 1", got)
+	}
+	if got := r.readCount(key); got != 1 {
+		t.Fatalf("poll 2 reads = %d, want 1 when probe reports no change", got)
 	}
 
-	// Once the PR merges, poll 3 reads the merged state and poll 4 skips the reread.
+	// Once the PR updates at or after repoLastRead and merges, poll 3 reads the merged state.
+	clk.now = clk.now.Add(time.Minute)
+	r.setProbe("acme/app", probeFixture{prUpdates: []string{t0.Format(time.RFC3339)}})
 	r.setFlow(key, flowFixture{issues: cacheIssuesSettledJSON, prs: cachePRsMergedJSON})
 	p.poll(context.Background())
-	if got := r.readCount(key); got != 3 {
-		t.Fatalf("poll 3 reads = %d, want 3", got)
+	if got := r.readCount(key); got != 2 {
+		t.Fatalf("poll 3 reads = %d, want 2", got)
 	}
 	f3 := findFlow(t, p.Snapshot(), key)
 	if f3.PullRequest == nil || f3.PullRequest.State != "MERGED" {
 		t.Fatalf("poll 3 pullRequest = %+v, want MERGED", f3.PullRequest)
 	}
 
+	// Now settled with unchanged discovery: poll 4 neither probes nor reads.
+	r.setProbe("acme/app", probeFixture{})
+	clk.now = clk.now.Add(time.Minute)
 	p.poll(context.Background())
-	if got := r.readCount(key); got != 3 {
-		t.Errorf("poll 4 reads = %d, want 3 after PR merged and flow settled", got)
+	if got := r.probeCount(); got != 2 {
+		t.Errorf("poll 4 probes = %d, want 2 after PR merged and flow settled", got)
+	}
+	if got := r.readCount(key); got != 2 {
+		t.Errorf("poll 4 reads = %d, want 2 after PR merged and flow settled", got)
 	}
 }
 
@@ -500,7 +587,9 @@ func TestCacheFailedRereadKeepsPreviousDataAndContinues(t *testing.T) {
 		p.poll(context.Background())
 		beforeBeta := findFlow(t, p.Snapshot(), betaKey)
 
-		// Poll 2 fails beta while alpha transitions to Merged/Closed.
+		// Poll 2 probes both repos as changed; beta fails while alpha transitions to Merged/Closed.
+		r.setProbe("acme/app", probeFixture{issueCount: 1})
+		r.setProbe("acme/svc", probeFixture{issueCount: 1})
 		r.setFlow(alphaKey, flowFixture{issues: cacheIssuesSettledJSON, prs: cachePRsMergedJSON})
 		r.setFlow(betaKey, flowFixture{err: errors.New("502 bad gateway")})
 		p.poll(context.Background())
@@ -524,7 +613,9 @@ func TestCacheFailedRereadKeepsPreviousDataAndContinues(t *testing.T) {
 			t.Errorf("beta did not preserve prior data on failed reread:\ngot  %+v\nwant %+v", beta2, wantBeta)
 		}
 
-		// Poll 3 succeeds for beta and clears readError.
+		// Poll 3 resets probes to unchanged; beta still retries directly because of its ReadError.
+		r.setProbe("acme/app", probeFixture{})
+		r.setProbe("acme/svc", probeFixture{})
 		r.setFlow(betaKey, flowFixture{issues: cacheIssuesUnsettledUpdatedJSON, prs: cachePRsOpenJSON})
 		p.poll(context.Background())
 
@@ -696,13 +787,13 @@ func TestCacheDropsMissingFlowFromSnapshot(t *testing.T) {
 	}
 }
 
-func TestPollerBoundsConcurrentFlowReadsAtEight(t *testing.T) {
-	const totalFlows = 16
+func TestPollerBatchesSixteenReposInOnePhase1Call(t *testing.T) {
+	const totalRepos = 16
 
 	r := newCacheFakeRunner()
-	maps := make([]searchFixtureItem, 0, totalFlows)
-	specs := make([]searchFixtureItem, 0, totalFlows)
-	for i := 1; i <= totalFlows; i++ {
+	maps := make([]searchFixtureItem, 0, totalRepos)
+	specs := make([]searchFixtureItem, 0, totalRepos)
+	for i := 1; i <= totalRepos; i++ {
 		repo := fmt.Sprintf("acme/repo-%02d", i)
 		key := repo + "/beta"
 		maps = append(maps, makeSearchItem(repo, 10, "[beta] Map", "CLOSED", "2026-01-01T00:00:00Z"))
@@ -711,41 +802,16 @@ func TestPollerBoundsConcurrentFlowReadsAtEight(t *testing.T) {
 	}
 	r.setSearch(maps, specs)
 
-	hitCap := make(chan struct{})
-	var hitCapOnce sync.Once
-	release := make(chan struct{})
-	r.onIssueRead = func(ctx context.Context, _ string) {
-		if r.inFlight.Load() >= 8 {
-			hitCapOnce.Do(func() { close(hitCap) })
-		}
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-	}
-
-	go func() {
-		select {
-		case <-hitCap:
-			// Hold briefly at the cap so any excess goroutine would enter Run and trip maxFlight > 8.
-			time.Sleep(25 * time.Millisecond)
-		case <-time.After(2 * time.Second):
-		}
-		close(release)
-	}()
-
 	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
 	p.poll(context.Background())
 
-	if max := r.maxFlight.Load(); max > 8 {
-		t.Errorf("max concurrent gh reads = %d, want <= 8", max)
-	} else if max != 8 {
-		t.Errorf("max concurrent gh reads = %d, want 8 (pool must run reads concurrently up to the cap)", max)
+	if got := r.phase1Count(); got != 1 {
+		t.Errorf("Phase 1 GraphQL calls = %d, want 1 for %d repositories", got, totalRepos)
 	}
 
 	snap := p.Snapshot()
-	if len(snap.Flows) != totalFlows {
-		t.Fatalf("flows len = %d, want %d", len(snap.Flows), totalFlows)
+	if len(snap.Flows) != totalRepos {
+		t.Fatalf("flows len = %d, want %d", len(snap.Flows), totalRepos)
 	}
 	for i, f := range snap.Flows {
 		wantRepo := fmt.Sprintf("acme/repo-%02d", i+1)

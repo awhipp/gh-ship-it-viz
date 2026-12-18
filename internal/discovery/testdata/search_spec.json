@@ -1,5 +1,0 @@
-[
-  {"repository":{"nameWithOwner":"octocat/tools"},"number":4,"title":"[flow-a] Spec for tools","url":"https://github.com/octocat/tools/issues/4","state":"OPEN","updatedAt":"2026-01-03T00:00:00Z"},
-  {"repository":{"nameWithOwner":"octocat/tools"},"number":5,"title":"[flow-b] Spec for tools","url":"https://github.com/octocat/tools/issues/5","state":"OPEN","updatedAt":"2026-01-04T00:00:00Z"},
-  {"repository":{"nameWithOwner":"octocat/tools"},"number":6,"title":"Plain title without a slug","url":"https://github.com/octocat/tools/issues/6","state":"OPEN","updatedAt":"2026-01-05T00:00:00Z"}
-]

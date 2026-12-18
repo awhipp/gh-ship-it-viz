@@ -14,14 +14,17 @@ import (
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
 
-// readLogRunner records each flow read, keyed by repository and slug, and delegates to fakeRunner.
+// readLogRunner records each batched GraphQL repository issue read, spec-body read, and PR read,
+// and delegates to fakeRunner.
 type readLogRunner struct {
 	*fakeRunner
-	mu    sync.Mutex
-	reads map[string]int
-	calls int
-	// gate, when set, holds each read of the flow named by holdSlug until it is closed.
-	holdSlug string
+	mu        sync.Mutex
+	reads     map[string]int
+	specReads map[string]int
+	prReads   map[string]int
+	calls     int
+	// holdRepo, when set, holds each Phase 1 read containing holdRepo until gate is closed.
+	holdRepo string
 	started  chan struct{}
 	gate     chan struct{}
 	// statusHold, when set, holds the next rate_limit status call until it is closed.
@@ -30,7 +33,12 @@ type readLogRunner struct {
 }
 
 func newReadLogRunner(r *fakeRunner) *readLogRunner {
-	return &readLogRunner{fakeRunner: r, reads: map[string]int{}}
+	return &readLogRunner{
+		fakeRunner: r,
+		reads:      map[string]int{},
+		specReads:  map[string]int{},
+		prReads:    map[string]int{},
+	}
 }
 
 func (r *readLogRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
@@ -45,24 +53,55 @@ func (r *readLogRunner) Run(ctx context.Context, args ...string) (ghrunner.Resul
 		r.statusStarted <- struct{}{}
 		<-hold
 	}
-	if args[0] == "issue" {
-		search := argValue(args, "--search")
-		slug := search[1:strings.Index(search, "]")]
-		r.mu.Lock()
-		r.reads[argValue(args, "--repo")+"/"+slug]++
-		r.mu.Unlock()
-		if r.holdSlug != "" && slug == r.holdSlug {
-			r.started <- struct{}{}
-			<-r.gate
+	if args[0] == "api" && args[1] == "graphql" {
+		switch graphqlPhase(graphqlVars(args)["query"]) {
+		case "issues":
+			held := false
+			r.mu.Lock()
+			for _, a := range parseIssueAliases(args) {
+				r.reads[a.repo]++
+				if r.holdRepo != "" && a.repo == r.holdRepo {
+					held = true
+				}
+			}
+			r.mu.Unlock()
+			if held {
+				r.started <- struct{}{}
+				<-r.gate
+			}
+		case "specs":
+			r.mu.Lock()
+			for _, a := range parseSpecAliases(args) {
+				r.specReads[a.repo]++
+			}
+			r.mu.Unlock()
+		case "prs":
+			r.mu.Lock()
+			for _, a := range parsePRAliases(args) {
+				r.prReads[a.repo]++
+			}
+			r.mu.Unlock()
 		}
 	}
 	return r.fakeRunner.Run(ctx, args...)
 }
 
-func (r *readLogRunner) count(key string) int {
+func (r *readLogRunner) count(repo string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.reads[key]
+	return r.reads[repo]
+}
+
+func (r *readLogRunner) specCount(repo string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.specReads[repo]
+}
+
+func (r *readLogRunner) prCount(repo string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.prReads[repo]
 }
 
 func (r *readLogRunner) total() int {
@@ -79,6 +118,8 @@ func (r *readLogRunner) reset() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reads = map[string]int{}
+	r.specReads = map[string]int{}
+	r.prReads = map[string]int{}
 	r.calls = 0
 }
 
@@ -108,7 +149,7 @@ func TestRefreshRepoUnknownRepoMakesNoCalls(t *testing.T) {
 		t.Errorf("RefreshRepo(acme/missing) = true, want false for a repo with no discovered flow")
 	}
 	if n := rl.total(); n != 0 {
-		t.Errorf("flow reads = %d, want 0", n)
+		t.Errorf("repo reads = %d, want 0", n)
 	}
 }
 
@@ -119,11 +160,11 @@ func TestRefreshRepoReadsOnlyItsOwnFlows(t *testing.T) {
 	if !p.RefreshRepo(context.Background(), "acme/api") {
 		t.Fatal("RefreshRepo(acme/api) = false, want true")
 	}
-	if rl.count("acme/api/flow-a") != 1 {
-		t.Errorf("acme/api/flow-a reads = %d, want 1", rl.count("acme/api/flow-a"))
+	if rl.count("acme/api") != 1 {
+		t.Errorf("acme/api reads = %d, want 1", rl.count("acme/api"))
 	}
-	if n := rl.count("octocat/tools/flow-b"); n != 0 {
-		t.Errorf("octocat/tools/flow-b reads = %d, want 0", n)
+	if n := rl.count("octocat/tools"); n != 0 {
+		t.Errorf("octocat/tools reads = %d, want 0", n)
 	}
 }
 
@@ -138,7 +179,7 @@ func TestRefreshRepoReadsOnlyFlowsOlderThanSixtySeconds(t *testing.T) {
 
 	clk.now = clk.now.Add(31 * time.Second)
 	p.RefreshRepo(context.Background(), "acme/api")
-	if n := rl.count("acme/api/flow-a"); n != 1 {
+	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("reads at 61s = %d, want 1 once the entry is older than 60s", n)
 	}
 }
@@ -146,8 +187,8 @@ func TestRefreshRepoReadsOnlyFlowsOlderThanSixtySeconds(t *testing.T) {
 func TestRefreshRepoPublishesReadErrorToSnapshot(t *testing.T) {
 	p, _, clk, fr := newRepoFixture(t)
 	clk.now = clk.now.Add(61 * time.Second)
-	fr.flowErrRepo, fr.flowErrSlug = "acme/api", "flow-a"
-	fr.flowErr = errors.New("gh issue list: boom")
+	fr.flowErrRepo = "acme/api"
+	fr.flowErr = errors.New("gh api graphql: boom")
 
 	p.RefreshRepo(context.Background(), "acme/api")
 
@@ -158,10 +199,10 @@ func TestRefreshRepoPublishesReadErrorToSnapshot(t *testing.T) {
 	}
 }
 
-func TestConcurrentRepoRequestsShareOneReadPerFlow(t *testing.T) {
+func TestConcurrentRepoRequestsShareOneReadPerRepo(t *testing.T) {
 	p, rl, clk, _ := newRepoFixture(t)
 	clk.now = clk.now.Add(61 * time.Second)
-	rl.holdSlug = "flow-a"
+	rl.holdRepo = "acme/api"
 	rl.started = make(chan struct{}, 2)
 	rl.gate = make(chan struct{})
 
@@ -178,15 +219,16 @@ func TestConcurrentRepoRequestsShareOneReadPerFlow(t *testing.T) {
 	close(rl.gate)
 	wg.Wait()
 
-	if n := rl.count("acme/api/flow-a"); n != 1 {
-		t.Errorf("flow-a reads = %d, want 1 for two concurrent repo requests", n)
+	if n := rl.count("acme/api"); n != 1 {
+		t.Errorf("acme/api reads = %d, want 1 for two concurrent repo requests", n)
 	}
 }
 
 func TestBackgroundPollAndRepoRequestShareOneRead(t *testing.T) {
-	p, rl, clk, _ := newRepoFixture(t)
+	p, rl, clk, fr := newRepoFixture(t)
+	fr.probeChanged = true
 	clk.now = clk.now.Add(61 * time.Second)
-	rl.holdSlug = "flow-a"
+	rl.holdRepo = "acme/api"
 	rl.started = make(chan struct{}, 2)
 	rl.gate = make(chan struct{})
 
@@ -205,8 +247,61 @@ func TestBackgroundPollAndRepoRequestShareOneRead(t *testing.T) {
 	close(rl.gate)
 	wg.Wait()
 
-	if n := rl.count("acme/api/flow-a"); n != 1 {
-		t.Errorf("flow-a reads = %d, want 1 for an overlapping poll and repo request", n)
+	if n := rl.count("acme/api"); n != 1 {
+		t.Errorf("acme/api reads = %d, want 1 for an overlapping poll and repo request", n)
+	}
+}
+
+func TestBackgroundPollAndFlowRequestShareOneRead(t *testing.T) {
+	p, rl, clk, fr := newRepoFixture(t)
+	fr.probeChanged = true
+	clk.now = clk.now.Add(61 * time.Second)
+	rl.holdRepo = "acme/api"
+	rl.started = make(chan struct{}, 2)
+	rl.gate = make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		p.poll(context.Background())
+	}()
+	<-rl.started
+	go func() {
+		defer wg.Done()
+		p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(rl.gate)
+	wg.Wait()
+
+	if n := rl.count("acme/api"); n != 1 {
+		t.Errorf("acme/api reads = %d, want 1 for an overlapping poll and flow request", n)
+	}
+}
+
+func TestConcurrentFlowRequestsShareOneRead(t *testing.T) {
+	p, rl, clk, _ := newRepoFixture(t)
+	clk.now = clk.now.Add(61 * time.Second)
+	rl.holdRepo = "acme/api"
+	rl.started = make(chan struct{}, 2)
+	rl.gate = make(chan struct{})
+
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+		}()
+	}
+	<-rl.started
+	time.Sleep(50 * time.Millisecond)
+	close(rl.gate)
+	wg.Wait()
+
+	if n := rl.count("acme/api"); n != 1 {
+		t.Errorf("acme/api reads = %d, want 1 for two concurrent flow requests", n)
 	}
 }
 
@@ -214,8 +309,8 @@ func TestRepoRateLimitClosesSharedGateUntilRetry(t *testing.T) {
 	p, rl, clk, fr := newRepoFixture(t)
 	fr.rateLimitJSON = fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d}}}`, t0.Add(10*time.Minute).Unix())
 	clk.now = clk.now.Add(61 * time.Second)
-	fr.flowErrRepo, fr.flowErrSlug = "acme/api", "flow-a"
-	fr.flowErr = errors.New("gh issue list: API rate limit exceeded")
+	fr.flowErrRepo = "acme/api"
+	fr.flowErr = errors.New("gh api graphql: API rate limit exceeded")
 
 	p.RefreshRepo(context.Background(), "acme/api")
 
@@ -246,8 +341,8 @@ func TestRateLimitStatusCallStartsNoRead(t *testing.T) {
 	p, rl, clk, fr := newRepoFixture(t)
 	fr.rateLimitJSON = fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d}}}`, t0.Add(10*time.Minute).Unix())
 	clk.now = clk.now.Add(61 * time.Second)
-	fr.flowErrRepo, fr.flowErrSlug = "acme/api", "flow-a"
-	fr.flowErr = errors.New("gh issue list: API rate limit exceeded")
+	fr.flowErrRepo = "acme/api"
+	fr.flowErr = errors.New("gh api graphql: API rate limit exceeded")
 	hold := make(chan struct{})
 	rl.statusHold = hold
 	rl.statusStarted = make(chan struct{}, 1)
@@ -273,8 +368,8 @@ func TestReadCycleAfterRetryClearsRateLimitBannerOnly(t *testing.T) {
 	p, _, clk, fr := newRepoFixture(t)
 	fr.rateLimitJSON = fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d}}}`, t0.Add(10*time.Minute).Unix())
 	clk.now = clk.now.Add(61 * time.Second)
-	fr.flowErrRepo, fr.flowErrSlug = "acme/api", "flow-a"
-	fr.flowErr = errors.New("gh issue list: API rate limit exceeded")
+	fr.flowErrRepo = "acme/api"
+	fr.flowErr = errors.New("gh api graphql: API rate limit exceeded")
 	p.RefreshRepo(context.Background(), "acme/api")
 
 	fr.flowErr = nil
@@ -288,7 +383,7 @@ func TestReadCycleAfterRetryClearsRateLimitBannerOnly(t *testing.T) {
 
 func TestReadCycleLeavesDiscoveryErrorBannerUnchanged(t *testing.T) {
 	p, _, clk, fr := newRepoFixture(t)
-	fr.searchErr = errors.New("gh search issues: network down")
+	fr.searchErr = errors.New("gh api graphql: network down")
 	p.poll(context.Background())
 	banner := p.Snapshot().Banner
 	fr.searchErr = nil
@@ -316,8 +411,8 @@ func TestRefreshRepoSkipsSettledFlowWithUnchangedDiscovery(t *testing.T) {
 	}
 
 	p.RefreshRepo(context.Background(), "octocat/tools")
-	if n := rl.count("octocat/tools/flow-b"); n != 0 {
-		t.Errorf("settled flow reads = %d, want 0 while discovery is unchanged", n)
+	if n := rl.count("octocat/tools"); n != 0 {
+		t.Errorf("settled repo reads = %d, want 0 while discovery is unchanged", n)
 	}
 }
 
@@ -329,11 +424,11 @@ func TestRefreshFlowUnknownFlowMakesNoCalls(t *testing.T) {
 		t.Errorf("RefreshFlow(acme/api, missing) = true, want false for a flow with no discovered key")
 	}
 	if n := rl.total(); n != 0 {
-		t.Errorf("flow reads = %d, want 0", n)
+		t.Errorf("repo reads = %d, want 0", n)
 	}
 }
 
-func TestRefreshFlowReadsOnlyItsOwnFlow(t *testing.T) {
+func TestRefreshFlowReadsOnlyItsOwnRepo(t *testing.T) {
 	p, rl, clk, _ := newRepoFixture(t)
 	clk.now = clk.now.Add(61 * time.Second)
 
@@ -341,10 +436,10 @@ func TestRefreshFlowReadsOnlyItsOwnFlow(t *testing.T) {
 		t.Fatal("RefreshFlow(acme/api, flow-a) = false, want true")
 	}
 	if n := rl.total(); n != 1 {
-		t.Errorf("flow reads = %d, want 1", n)
+		t.Errorf("repo reads = %d, want 1", n)
 	}
-	if n := rl.count("acme/api/flow-a"); n != 1 {
-		t.Errorf("acme/api/flow-a reads = %d, want 1", n)
+	if n := rl.count("acme/api"); n != 1 {
+		t.Errorf("acme/api reads = %d, want 1", n)
 	}
 }
 
@@ -359,7 +454,7 @@ func TestRefreshFlowReadsOnlyFlowsOlderThanSixtySeconds(t *testing.T) {
 
 	clk.now = clk.now.Add(31 * time.Second)
 	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
-	if n := rl.count("acme/api/flow-a"); n != 1 {
+	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("reads at 61s = %d, want 1 once the entry is older than 60s", n)
 	}
 }
@@ -367,8 +462,8 @@ func TestRefreshFlowReadsOnlyFlowsOlderThanSixtySeconds(t *testing.T) {
 func TestRefreshFlowPublishesReadErrorToSnapshot(t *testing.T) {
 	p, _, clk, fr := newRepoFixture(t)
 	clk.now = clk.now.Add(61 * time.Second)
-	fr.flowErrRepo, fr.flowErrSlug = "acme/api", "flow-a"
-	fr.flowErr = errors.New("gh issue list: boom")
+	fr.flowErrRepo = "acme/api"
+	fr.flowErr = errors.New("gh api graphql: boom")
 
 	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
 
@@ -382,7 +477,7 @@ func TestRefreshFlowPublishesReadErrorToSnapshot(t *testing.T) {
 func TestFlowRequestAndRepoRequestShareOneRead(t *testing.T) {
 	p, rl, clk, _ := newRepoFixture(t)
 	clk.now = clk.now.Add(61 * time.Second)
-	rl.holdSlug = "flow-a"
+	rl.holdRepo = "acme/api"
 	rl.started = make(chan struct{}, 2)
 	rl.gate = make(chan struct{})
 
@@ -401,8 +496,8 @@ func TestFlowRequestAndRepoRequestShareOneRead(t *testing.T) {
 	close(rl.gate)
 	wg.Wait()
 
-	if n := rl.count("acme/api/flow-a"); n != 1 {
-		t.Errorf("flow-a reads = %d, want 1 for an overlapping flow and repo request", n)
+	if n := rl.count("acme/api"); n != 1 {
+		t.Errorf("acme/api reads = %d, want 1 for an overlapping flow and repo request", n)
 	}
 }
 
@@ -416,5 +511,135 @@ func TestRefreshFlowMakesNoCallWhileGateIsClosed(t *testing.T) {
 	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
 	if n := rl.allCalls(); n != 0 {
 		t.Errorf("gh calls while the gate is closed = %d, want 0", n)
+	}
+}
+
+type mixedRepoRunner struct {
+	mu           sync.Mutex
+	issues       string
+	prs          string
+	specNums     []int
+	prBranches   []string
+	phase1Calls  int
+}
+
+func (m *mixedRepoRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
+	if args[0] != "api" {
+		return ghrunner.Result{}, errors.New("unexpected gh command")
+	}
+	if args[1] != "graphql" {
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	}
+	switch graphqlPhase(graphqlVars(args)["query"]) {
+	case "discovery":
+		items := []searchFixtureItem{
+			makeSearchItem("acme/app", 1, "[alpha] Map", "OPEN", "2026-01-01T00:00:00Z"),
+			makeSearchItem("acme/app", 2, "[beta] Map", "OPEN", "2026-01-01T00:00:00Z"),
+			makeSearchItem("acme/app", 3, "[done] Spec", "CLOSED", "2026-01-01T00:00:00Z"),
+		}
+		return ghrunner.Result{Stdout: mustMarshalGraphQLSearch(items[:2], items[2:])}, nil
+	case "issues":
+		m.mu.Lock()
+		m.phase1Calls++
+		raw := m.issues
+		m.mu.Unlock()
+		return respondIssuesBatch(parseIssueAliases(args), func(string) ([]byte, *ghrunner.GraphQLError, error) {
+			return []byte(raw), nil, nil
+		})
+	case "specs":
+		m.mu.Lock()
+		for _, a := range parseSpecAliases(args) {
+			m.specNums = append(m.specNums, a.specNum)
+		}
+		raw := m.issues
+		m.mu.Unlock()
+		return respondSpecsBatch(parseSpecAliases(args), func(string) ([]byte, error) {
+			return []byte(raw), nil
+		})
+	case "prs":
+		m.mu.Lock()
+		for _, a := range parsePRAliases(args) {
+			m.prBranches = append(m.prBranches, a.branch)
+		}
+		raw := m.prs
+		m.mu.Unlock()
+		return respondPRsBatch(parsePRAliases(args), func(string, string) ([]byte, error) {
+			return []byte(raw), nil
+		})
+	}
+	return ghrunner.Result{}, errors.New("unexpected graphql query")
+}
+
+func TestRefreshFlowUpdatesNonSettledSiblingAndSkipsUnchangedSettled(t *testing.T) {
+	initialIssues := `[
+		{"number": 1, "title": "[alpha] Map", "url": "https://github.com/acme/app/issues/1", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 11, "title": "[alpha] Spec", "url": "https://github.com/acme/app/issues/11", "body": "## Source\n- **Branch**: feat/alpha\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 2, "title": "[beta] Map", "url": "https://github.com/acme/app/issues/2", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 12, "title": "[beta] Spec", "url": "https://github.com/acme/app/issues/12", "body": "## Source\n- **Branch**: feat/beta\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 22, "title": "[beta] Ticket: work", "url": "https://github.com/acme/app/issues/22", "body": "", "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 3, "title": "[done] Spec", "url": "https://github.com/acme/app/issues/3", "body": "## Source\n- **Branch**: feat/done\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+	updatedIssues := `[
+		{"number": 1, "title": "[alpha] Map", "url": "https://github.com/acme/app/issues/1", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 11, "title": "[alpha] Spec", "url": "https://github.com/acme/app/issues/11", "body": "## Source\n- **Branch**: feat/alpha\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 2, "title": "[beta] Map", "url": "https://github.com/acme/app/issues/2", "body": "", "labels": [{"name": "ship-it:map"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 12, "title": "[beta] Spec", "url": "https://github.com/acme/app/issues/12", "body": "## Source\n- **Branch**: feat/beta\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 22, "title": "[beta] Ticket: work", "url": "https://github.com/acme/app/issues/22", "body": "", "labels": [{"name": "ship-it:ticket"}, {"name": "ship-it:validated"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 3, "title": "[done] Spec", "url": "https://github.com/acme/app/issues/3", "body": "## Source\n- **Branch**: feat/done\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "NOT_PLANNED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+	clk := &fakeClock{now: t0}
+	r := &mixedRepoRunner{issues: initialIssues, prs: "[]"}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+	p.poll(context.Background())
+
+	doneBefore := findFlow(t, p.Snapshot(), "acme/app/done")
+	if doneBefore.Stage == nil || *doneBefore.Stage != stage.MergedClosed {
+		t.Fatalf("precondition: done stage = %v, want %q", doneBefore.Stage, stage.MergedClosed)
+	}
+
+	r.mu.Lock()
+	r.issues = updatedIssues
+	r.specNums = nil
+	r.prBranches = nil
+	r.phase1Calls = 0
+	r.mu.Unlock()
+
+	clk.now = clk.now.Add(61 * time.Second)
+	if !p.RefreshFlow(context.Background(), "acme/app", "alpha") {
+		t.Fatal("RefreshFlow(acme/app, alpha) = false, want true")
+	}
+
+	r.mu.Lock()
+	phase1Calls := r.phase1Calls
+	specNums := append([]int(nil), r.specNums...)
+	prBranches := append([]string(nil), r.prBranches...)
+	r.mu.Unlock()
+
+	if phase1Calls != 1 {
+		t.Errorf("Phase 1 calls = %d, want 1", phase1Calls)
+	}
+	for _, num := range specNums {
+		if num == 3 {
+			t.Errorf("settled spec 3 was fetched during RefreshFlow: specNums=%v", specNums)
+		}
+	}
+	for _, br := range prBranches {
+		if br == "feat/done" {
+			t.Errorf("settled branch feat/done was fetched during RefreshFlow: prBranches=%v", prBranches)
+		}
+	}
+
+	snap := p.Snapshot()
+	beta := findFlow(t, snap, "acme/app/beta")
+	if beta.Stage == nil || *beta.Stage != stage.Review {
+		gotStage := "<nil>"
+		if beta.Stage != nil {
+			gotStage = *beta.Stage
+		}
+		t.Errorf("sibling non-settled beta stage = %q, want %q", gotStage, stage.Review)
+	}
+	doneAfter := findFlow(t, snap, "acme/app/done")
+	if doneAfter.SpecStateReason != "COMPLETED" {
+		t.Errorf("settled done specStateReason = %q, want preserved %q", doneAfter.SpecStateReason, "COMPLETED")
 	}
 }

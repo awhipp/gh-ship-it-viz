@@ -1,0 +1,22 @@
+{
+  "data": {
+    "c0": {
+      "issueCount": 1001,
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": ""
+      },
+      "nodes": [
+        {
+          "repository": {"nameWithOwner": "acme/big"},
+          "number": 1,
+          "title": "[flow-big] Map 1",
+          "url": "https://github.com/acme/big/issues/1",
+          "state": "OPEN",
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "labels": {"nodes": [{"name": "ship-it:map"}]}
+        }
+      ]
+    }
+  }
+}

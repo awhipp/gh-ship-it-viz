@@ -7,21 +7,29 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 )
 
 func TestIsRateLimit(t *testing.T) {
+	wrappedLimit := fmt.Errorf("gh api graphql: %w", &ghrunner.GraphQLErrors{
+		Errors: []ghrunner.GraphQLError{{Type: "RATE_LIMITED", Message: "quota exceeded"}},
+	})
 	tests := []struct {
 		name string
 		err  error
 		want bool
 	}{
 		{"nil error", nil, false},
-		{"rate limit text", errors.New("gh search issues: API rate limit exceeded"), true},
-		{"rate limit text in any case", errors.New("gh issue list: API RATE LIMIT exceeded"), true},
-		{"HTTP 403", errors.New("gh pr list: HTTP 403: Resource protected by SSO"), true},
-		{"HTTP 429", errors.New("gh issue list: HTTP 429"), true},
-		{"HTTP 404 is not a rate limit", errors.New("gh issue list: HTTP 404"), false},
-		{"403 without HTTP prefix is not a rate limit", errors.New("gh issue 403: not found"), false},
+		{"wrapped GraphQL RATE_LIMITED", wrappedLimit, true},
+		{"rate limit text", errors.New("gh api graphql: API rate limit exceeded"), true},
+		{"rate limit text in any case", errors.New("gh api graphql: API RATE LIMIT exceeded"), true},
+		{"rate_limited text", errors.New("gh api graphql: rate_limited"), true},
+		{"abuse text", errors.New("gh api graphql: abuse detection triggered"), true},
+		{"HTTP 403", errors.New("gh api graphql: HTTP 403: Resource protected by SSO"), true},
+		{"HTTP 429", errors.New("gh api graphql: HTTP 429"), true},
+		{"HTTP 404 is not a rate limit", errors.New("gh api graphql: HTTP 404"), false},
+		{"403 without HTTP prefix is not a rate limit", errors.New("gh api graphql: 403 not found"), false},
 		{"unrelated failure", errors.New("timeout reading issues"), false},
 	}
 	for _, tt := range tests {
@@ -55,7 +63,7 @@ func TestLatestExhaustedReset(t *testing.T) {
 }
 
 func TestRunBacksOffAfterRateLimit(t *testing.T) {
-	rateLimited := errors.New("gh search issues: API rate limit exceeded")
+	rateLimited := errors.New("gh api graphql: API rate limit exceeded")
 	exhausted := fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d},"search":{"remaining":30,"reset":%d}}}`,
 		t0.Add(10*time.Minute).Unix(), t0.Add(time.Minute).Unix())
 	secondary := `{"resources":{"core":{"remaining":4000,"reset":0},"search":{"remaining":30,"reset":0}}}`

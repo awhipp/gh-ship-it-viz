@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,15 +30,231 @@ func mustReadFixture(parts ...string) []byte {
 }
 
 var (
-	searchJSON        = mustReadFixture("..", "discovery", "testdata", "search_poll.json")
-	searchMapJSON     = mustReadFixture("..", "discovery", "testdata", "search_map.json")
-	searchSpecJSON    = mustReadFixture("..", "discovery", "testdata", "search_spec.json")
-	issuesFullJSON    = mustReadFixture("..", "flow", "testdata", "issues_full.json")
-	issuesClosedJSON  = mustReadFixture("..", "flow", "testdata", "issues_closed_merged.json")
-	issuesTruncJSON   = mustReadFixture("..", "flow", "testdata", "issues_truncated.json")
-	prsOpenSyncedJSON = mustReadFixture("..", "flow", "testdata", "prs_open_synced.json")
-	prsStatesJSON     = mustReadFixture("..", "flow", "testdata", "prs_states.json")
+	searchGraphQLJSON          = mustReadFixture("..", "discovery", "testdata", "graphql_poll.json")
+	searchMapSpecGraphQLJSON   = mustReadFixture("..", "discovery", "testdata", "graphql_map_spec.json")
+	searchTruncatedGraphQLJSON = mustReadFixture("..", "discovery", "testdata", "graphql_truncated.json")
+	issuesFullJSON             = mustReadFixture("..", "flow", "testdata", "issues_full.json")
+	issuesClosedJSON           = mustReadFixture("..", "flow", "testdata", "issues_closed_merged.json")
+	prsOpenSyncedJSON          = mustReadFixture("..", "flow", "testdata", "prs_open_synced.json")
+	prsStatesJSON              = mustReadFixture("..", "flow", "testdata", "prs_states.json")
 )
+
+type fixtureIssueJSON struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	URL    string `json:"url"`
+	Body   string `json:"body"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
+	State       string          `json:"state"`
+	StateReason string          `json:"stateReason"`
+	BlockedBy   json.RawMessage `json:"blockedBy"`
+}
+
+type gqlAliasRef struct {
+	alias   string
+	repo    string
+	specNum int
+	branch  string
+}
+
+var (
+	reIssuesAlias = regexp.MustCompile(`(r\d+): repository\(owner: \$(\w+), name: \$(\w+)\)`)
+	reSpecAlias   = regexp.MustCompile(`(s\d+): repository\(owner: \$(\w+), name: \$(\w+)\) \{ issue\(number: (\d+)\)`)
+	rePRAlias     = regexp.MustCompile(`(p\d+): repository\(owner: \$(\w+), name: \$(\w+)\) \{ pullRequests\(headRefName: \$(\w+),`)
+)
+
+func graphqlVars(args []string) map[string]string {
+	vars := map[string]string{}
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-f" || args[i] == "--raw-field" {
+			if k, v, ok := strings.Cut(args[i+1], "="); ok {
+				vars[k] = v
+			}
+			i++
+		}
+	}
+	return vars
+}
+
+func graphqlPhase(query string) string {
+	switch {
+	case strings.Contains(query, ": search("):
+		return "discovery"
+	case strings.Contains(query, "issues(filterBy: {since:"):
+		return "probe"
+	case strings.Contains(query, "issues(first:"):
+		return "issues"
+	case strings.Contains(query, "issue(number:"):
+		return "specs"
+	case strings.Contains(query, "pullRequests(headRefName:"):
+		return "prs"
+	default:
+		return ""
+	}
+}
+
+func parseIssueAliases(args []string) []gqlAliasRef {
+	vars := graphqlVars(args)
+	matches := reIssuesAlias.FindAllStringSubmatch(vars["query"], -1)
+	refs := make([]gqlAliasRef, 0, len(matches))
+	for _, m := range matches {
+		refs = append(refs, gqlAliasRef{
+			alias: m[1],
+			repo:  vars[m[2]] + "/" + vars[m[3]],
+		})
+	}
+	return refs
+}
+
+func parseSpecAliases(args []string) []gqlAliasRef {
+	vars := graphqlVars(args)
+	matches := reSpecAlias.FindAllStringSubmatch(vars["query"], -1)
+	refs := make([]gqlAliasRef, 0, len(matches))
+	for _, m := range matches {
+		num, _ := strconv.Atoi(m[4])
+		refs = append(refs, gqlAliasRef{
+			alias:   m[1],
+			repo:    vars[m[2]] + "/" + vars[m[3]],
+			specNum: num,
+		})
+	}
+	return refs
+}
+
+func parsePRAliases(args []string) []gqlAliasRef {
+	vars := graphqlVars(args)
+	matches := rePRAlias.FindAllStringSubmatch(vars["query"], -1)
+	refs := make([]gqlAliasRef, 0, len(matches))
+	for _, m := range matches {
+		refs = append(refs, gqlAliasRef{
+			alias:  m[1],
+			repo:   vars[m[2]] + "/" + vars[m[3]],
+			branch: vars[m[4]],
+		})
+	}
+	return refs
+}
+
+func fixtureIssuesToNodes(raw []byte) ([]map[string]any, error) {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return []map[string]any{}, nil
+	}
+	var items []fixtureIssueJSON
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
+	}
+	nodes := make([]map[string]any, 0, len(items))
+	for _, iss := range items {
+		var blockedBy any = map[string]any{"nodes": []any{}, "totalCount": 0}
+		if len(iss.BlockedBy) > 0 && string(iss.BlockedBy) != "null" {
+			var parsed any
+			if err := json.Unmarshal(iss.BlockedBy, &parsed); err != nil {
+				return nil, err
+			}
+			blockedBy = parsed
+		}
+		nodes = append(nodes, map[string]any{
+			"number":      iss.Number,
+			"title":       iss.Title,
+			"url":         iss.URL,
+			"state":       iss.State,
+			"stateReason": iss.StateReason,
+			"labels":      map[string]any{"nodes": iss.Labels},
+			"blockedBy":   blockedBy,
+		})
+	}
+	return nodes, nil
+}
+
+func respondIssuesBatch(aliases []gqlAliasRef, lookup func(repo string) ([]byte, *ghrunner.GraphQLError, error)) (ghrunner.Result, error) {
+	data := map[string]any{}
+	var gqlErrs []ghrunner.GraphQLError
+	for _, a := range aliases {
+		raw, gqlErr, err := lookup(a.repo)
+		if err != nil {
+			return ghrunner.Result{}, err
+		}
+		if gqlErr != nil {
+			cp := *gqlErr
+			cp.Path = []any{a.alias, "issues"}
+			gqlErrs = append(gqlErrs, cp)
+			data[a.alias] = nil
+			continue
+		}
+		nodes, err := fixtureIssuesToNodes(raw)
+		if err != nil {
+			return ghrunner.Result{}, err
+		}
+		data[a.alias] = map[string]any{
+			"issues": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+				"nodes":    nodes,
+			},
+		}
+	}
+	payload := map[string]any{"data": data}
+	if len(gqlErrs) > 0 {
+		payload["errors"] = gqlErrs
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return ghrunner.Result{}, err
+	}
+	return ghrunner.Result{Stdout: body}, nil
+}
+
+func respondSpecsBatch(aliases []gqlAliasRef, lookup func(repo string) ([]byte, error)) (ghrunner.Result, error) {
+	data := map[string]any{}
+	for _, a := range aliases {
+		raw, err := lookup(a.repo)
+		if err != nil {
+			return ghrunner.Result{}, err
+		}
+		var items []fixtureIssueJSON
+		if len(strings.TrimSpace(string(raw))) > 0 {
+			if err := json.Unmarshal(raw, &items); err != nil {
+				return ghrunner.Result{}, err
+			}
+		}
+		body := ""
+		for _, iss := range items {
+			if iss.Number == a.specNum {
+				body = iss.Body
+				break
+			}
+		}
+		data[a.alias] = map[string]any{"issue": map[string]any{"body": body}}
+	}
+	out, err := json.Marshal(map[string]any{"data": data})
+	if err != nil {
+		return ghrunner.Result{}, err
+	}
+	return ghrunner.Result{Stdout: out}, nil
+}
+
+func respondPRsBatch(aliases []gqlAliasRef, lookup func(repo, branch string) ([]byte, error)) (ghrunner.Result, error) {
+	data := map[string]any{}
+	for _, a := range aliases {
+		raw, err := lookup(a.repo, a.branch)
+		if err != nil {
+			return ghrunner.Result{}, err
+		}
+		nodes := []json.RawMessage{}
+		if len(strings.TrimSpace(string(raw))) > 0 {
+			if err := json.Unmarshal(raw, &nodes); err != nil {
+				return ghrunner.Result{}, err
+			}
+		}
+		data[a.alias] = map[string]any{"pullRequests": map[string]any{"nodes": nodes}}
+	}
+	out, err := json.Marshal(map[string]any{"data": data})
+	if err != nil {
+		return ghrunner.Result{}, err
+	}
+	return ghrunner.Result{Stdout: out}, nil
+}
 
 // fakeClock is a fake Now and Wait. Each Wait advances it and stops Run after stopAfter waits.
 type fakeClock struct {
@@ -57,36 +275,43 @@ func (c *fakeClock) Wait(ctx context.Context, d time.Duration) bool {
 	return ctx.Err() == nil
 }
 
-// fakeRunner serves recorded fixtures for owners, discovery search, flow issue list, and pr list.
-// The owners call advances the clock by cost, which models a slow poll.
+// fakeRunner serves recorded fixtures for owners, GraphQL discovery, and batched GraphQL flow reads.
+// The GraphQL discovery call advances the clock by cost, which models a slow poll.
 type fakeRunner struct {
 	clock              *fakeClock
 	cost               time.Duration
 	searchErr          error
+	searchResult       *ghrunner.Result
 	useMapSpec         bool
+	useTruncatedSearch bool
+	probeChanged       bool
 	flowErrRepo        string
-	flowErrSlug        string
 	flowErr            error
-	truncateRepo       string
 	rateLimitJSON      string
 	rateLimitFails     bool
+	orgCalls           atomic.Int32
 	inFlight           atomic.Int32
 	maxDiscoveryFlight atomic.Int32
 }
 
-func argValue(args []string, flag string) string {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == flag {
-			return args[i+1]
-		}
+func (f *fakeRunner) repoIssues(repo string) []byte {
+	if repo == "acme/api" {
+		return issuesFullJSON
 	}
-	return ""
+	return issuesClosedJSON
+}
+
+func (f *fakeRunner) repoPRs(repo string) []byte {
+	if repo == "acme/api" {
+		return prsOpenSyncedJSON
+	}
+	return prsStatesJSON
 }
 
 func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
 	n := f.inFlight.Add(1)
 	defer f.inFlight.Add(-1)
-	if args[0] == "api" || args[0] == "search" {
+	if args[0] == "api" {
 		for {
 			m := f.maxDiscoveryFlight.Load()
 			if n <= m || f.maxDiscoveryFlight.CompareAndSwap(m, n) {
@@ -95,52 +320,65 @@ func (f *fakeRunner) Run(_ context.Context, args ...string) (ghrunner.Result, er
 		}
 	}
 
-	switch args[0] {
-	case "api":
+	if args[0] != "api" {
+		return ghrunner.Result{}, errors.New("unexpected gh command")
+	}
+	if args[1] == "rate_limit" {
+		if f.rateLimitFails {
+			return ghrunner.Result{Stderr: []byte("HTTP 500"), ExitCode: 1}, nil
+		}
+		return ghrunner.Result{Stdout: []byte(f.rateLimitJSON)}, nil
+	}
+	if args[1] != "graphql" {
+		f.orgCalls.Add(1)
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	}
+
+	switch graphqlPhase(graphqlVars(args)["query"]) {
+	case "discovery":
 		if f.clock != nil {
 			f.clock.now = f.clock.now.Add(f.cost)
 		}
-		if args[1] == "rate_limit" {
-			if f.rateLimitFails {
-				return ghrunner.Result{Stderr: []byte("HTTP 500"), ExitCode: 1}, nil
-			}
-			return ghrunner.Result{Stdout: []byte(f.rateLimitJSON)}, nil
-		}
-		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
-	case "search":
 		if f.searchErr != nil {
 			return ghrunner.Result{}, f.searchErr
 		}
+		if f.searchResult != nil {
+			return *f.searchResult, nil
+		}
+		if f.useTruncatedSearch {
+			return ghrunner.Result{Stdout: searchTruncatedGraphQLJSON}, nil
+		}
 		if f.useMapSpec {
-			if argValue(args, "--label") == "ship-it:spec" {
-				return ghrunner.Result{Stdout: searchSpecJSON}, nil
+			return ghrunner.Result{Stdout: searchMapSpecGraphQLJSON}, nil
+		}
+		return ghrunner.Result{Stdout: searchGraphQLJSON}, nil
+	case "probe":
+		return respondProbeBatch(parseProbeAliases(args), func(probeAliasRef) probeFixture {
+			if f.probeChanged {
+				return probeFixture{issueCount: 1}
 			}
-			return ghrunner.Result{Stdout: searchMapJSON}, nil
-		}
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		return ghrunner.Result{Stdout: searchJSON}, nil
-	case "issue":
-		repo := argValue(args, "--repo")
-		search := argValue(args, "--search")
-		if f.flowErr != nil && repo == f.flowErrRepo && (f.flowErrSlug == "" || strings.HasPrefix(search, "["+f.flowErrSlug+"]")) {
-			return ghrunner.Result{}, f.flowErr
-		}
-		if f.truncateRepo != "" && repo == f.truncateRepo {
-			return ghrunner.Result{Stdout: issuesTruncJSON}, nil
-		}
-		if repo == "acme/api" {
-			return ghrunner.Result{Stdout: issuesFullJSON}, nil
-		}
-		return ghrunner.Result{Stdout: issuesClosedJSON}, nil
-	case "pr":
-		if argValue(args, "--repo") == "acme/api" {
-			return ghrunner.Result{Stdout: prsOpenSyncedJSON}, nil
-		}
-		return ghrunner.Result{Stdout: prsStatesJSON}, nil
+			return probeFixture{}
+		}, 0)
+	case "issues":
+		return respondIssuesBatch(parseIssueAliases(args), func(repo string) ([]byte, *ghrunner.GraphQLError, error) {
+			if repo == f.flowErrRepo && f.flowErr != nil {
+				if ghrunner.IsRateLimitError(f.flowErr) {
+					return nil, nil, f.flowErr
+				}
+				return nil, &ghrunner.GraphQLError{Type: "INTERNAL", Message: f.flowErr.Error()}, nil
+			}
+			return f.repoIssues(repo), nil, nil
+		})
+	case "specs":
+		return respondSpecsBatch(parseSpecAliases(args), func(repo string) ([]byte, error) {
+			return f.repoIssues(repo), nil
+		})
+	case "prs":
+		return respondPRsBatch(parsePRAliases(args), func(repo, _ string) ([]byte, error) {
+			return f.repoPRs(repo), nil
+		})
 	}
-	return ghrunner.Result{}, errors.New("unexpected gh command")
+	return ghrunner.Result{}, errors.New("unexpected graphql query")
 }
 
 var t0 = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -271,7 +509,6 @@ func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
 	r := &fakeRunner{
 		useMapSpec:  true,
 		flowErrRepo: "octocat/tools",
-		flowErrSlug: "flow-a",
 		flowErr:     errors.New("timeout reading issues"),
 	}
 	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
@@ -284,6 +521,17 @@ func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
 	}
 	if len(got.Flows) != 3 {
 		t.Fatalf("flows len = %d, want 3", len(got.Flows))
+	}
+
+	fc := got.Flows[0]
+	if fc.Key != "acme/api/flow-c" {
+		t.Fatalf("flow 0 key = %q, want acme/api/flow-c", fc.Key)
+	}
+	if fc.ReadError != "" {
+		t.Errorf("flow 0 readError = %q, want empty (sibling repo must succeed)", fc.ReadError)
+	}
+	if fc.Stage == nil {
+		t.Errorf("flow 0 stage = nil, want derived stage for sibling repo")
 	}
 
 	fa := got.Flows[1]
@@ -309,14 +557,23 @@ func TestPollRecordsFlowReadErrorAndContinues(t *testing.T) {
 	}
 
 	fb := got.Flows[2]
-	if fb.ReadError != "" {
-		t.Errorf("flow 2 readError = %q, want empty (poll must continue)", fb.ReadError)
+	if fb.Key != "octocat/tools/flow-b" {
+		t.Fatalf("flow 2 key = %q, want octocat/tools/flow-b", fb.Key)
 	}
-	if fb.Stage == nil || *fb.Stage != stage.MergedClosed {
-		t.Errorf("flow 2 stage = %v, want %q", fb.Stage, stage.MergedClosed)
+	if !strings.Contains(fb.ReadError, "timeout reading issues") {
+		t.Errorf("flow 2 readError = %q, want timeout error for sibling flow in failed repo", fb.ReadError)
 	}
-	if fb.PullRequest == nil || fb.PullRequest.State != "MERGED" {
-		t.Errorf("flow 2 pullRequest = %+v, want MERGED PR", fb.PullRequest)
+	if fb.Stage != nil {
+		t.Errorf("flow 2 stage = %v, want nil", fb.Stage)
+	}
+	if fb.Badges == nil || len(fb.Badges) != 0 {
+		t.Errorf("flow 2 badges = %+v, want empty non-nil slice on failed read", fb.Badges)
+	}
+	if fb.TicketCounts != nil {
+		t.Errorf("flow 2 ticketCounts = %+v, want nil on failed first read", fb.TicketCounts)
+	}
+	if len(fb.Artifacts) != 1 || fb.Artifacts[0].Kind != snapshot.KindSpec || fb.Artifacts[0].Number != 5 {
+		t.Errorf("flow 2 artifacts = %+v, want discovered spec issue link", fb.Artifacts)
 	}
 }
 
@@ -343,7 +600,7 @@ func TestPollDerivesStageBadgesAndSpecStateReason(t *testing.T) {
 		{"number": 8, "title": "[flow-a] Bug: prepared", "url": "https://github.com/acme/api/issues/8", "body": "", "labels": [{"name": "ship-it:bug"}, {"name": "ship-it:ticket"}, {"name": "ship-it:validated"}], "state": "OPEN", "stateReason": "", "blockedBy": {"nodes": [], "totalCount": 0}}
 	]`
 
-	searchOne := `[{"repository":{"nameWithOwner":"acme/api"},"number":5,"title":"[flow-a] Map","url":"https://github.com/acme/api/issues/5","state":"CLOSED","updatedAt":"2026-01-01T00:00:00Z"}]`
+	searchOne := `{"data":{"c0":{"issueCount":1,"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"repository":{"nameWithOwner":"acme/api"},"number":5,"title":"[flow-a] Map","url":"https://github.com/acme/api/issues/5","state":"CLOSED","updatedAt":"2026-01-01T00:00:00Z","labels":{"nodes":[{"name":"ship-it:map"}]}}]}}}`
 
 	tests := []struct {
 		name            string
@@ -419,193 +676,150 @@ type stageFixtureRunner struct {
 }
 
 func (r *stageFixtureRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
-	switch args[0] {
-	case "api":
-		return ghrunner.Result{Stdout: []byte("")}, nil
-	case "search":
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		return ghrunner.Result{Stdout: []byte(r.searchJSON)}, nil
-	case "issue":
-		return ghrunner.Result{Stdout: []byte(r.issuesJSON)}, nil
-	case "pr":
-		return ghrunner.Result{Stdout: []byte(r.prsJSON)}, nil
+	if args[0] != "api" {
+		return ghrunner.Result{}, errors.New("unexpected gh command")
 	}
-	return ghrunner.Result{}, errors.New("unexpected gh command")
+	if args[1] != "graphql" {
+		return ghrunner.Result{Stdout: []byte("")}, nil
+	}
+	switch graphqlPhase(graphqlVars(args)["query"]) {
+	case "discovery":
+		return ghrunner.Result{Stdout: []byte(r.searchJSON)}, nil
+	case "issues":
+		return respondIssuesBatch(parseIssueAliases(args), func(string) ([]byte, *ghrunner.GraphQLError, error) {
+			return []byte(r.issuesJSON), nil, nil
+		})
+	case "specs":
+		return respondSpecsBatch(parseSpecAliases(args), func(string) ([]byte, error) {
+			return []byte(r.issuesJSON), nil
+		})
+	case "prs":
+		return respondPRsBatch(parsePRAliases(args), func(string, string) ([]byte, error) {
+			return []byte(r.prsJSON), nil
+		})
+	}
+	return ghrunner.Result{}, errors.New("unexpected graphql query")
 }
 
-func TestPollPropagatesFlowTruncationWarning(t *testing.T) {
-	r := &fakeRunner{truncateRepo: "acme/api"}
+func TestPollPropagatesDiscoveryTruncationWarning(t *testing.T) {
+	r := &fakeRunner{useTruncatedSearch: true}
 	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
 
 	p.poll(context.Background())
 
 	got := p.Snapshot()
 	if len(got.Warnings) != 1 {
-		t.Fatalf("warnings = %q, want 1 flow truncation warning", got.Warnings)
+		t.Fatalf("warnings = %q, want 1 discovery truncation warning", got.Warnings)
 	}
-	for _, want := range []string{"acme/api", "flow-a"} {
+	for _, want := range []string{"octocat", "acme", "1000"} {
 		if !strings.Contains(got.Warnings[0], want) {
 			t.Errorf("warning %q does not name %q", got.Warnings[0], want)
 		}
 	}
 }
 
-// flowSearchJSON returns discovery results for flows f1 through fn in acme/api.
-func flowSearchJSON(n int) ([]byte, error) {
-	items := make([]map[string]any, 0, n)
+// repoSearchGraphQLJSON returns GraphQL discovery results for n repositories (acme/repo-01 through acme/repo-NN).
+func repoSearchGraphQLJSON(n int) ([]byte, error) {
+	nodes := make([]map[string]any, 0, n)
 	for i := 1; i <= n; i++ {
-		items = append(items, map[string]any{
-			"repository": map[string]string{"nameWithOwner": "acme/api"},
+		repo := fmt.Sprintf("acme/repo-%02d", i)
+		nodes = append(nodes, map[string]any{
+			"repository": map[string]string{"nameWithOwner": repo},
 			"number":     i,
-			"title":      fmt.Sprintf("[f%d] Map", i),
-			"url":        fmt.Sprintf("https://github.com/acme/api/issues/%d", i),
+			"title":      "[f1] Map",
+			"url":        fmt.Sprintf("https://github.com/%s/issues/%d", repo, i),
 			"state":      "OPEN",
 			"updatedAt":  "2026-01-01T00:00:00Z",
+			"labels":     map[string]any{"nodes": []map[string]string{{"name": "ship-it:map"}}},
 		})
 	}
-	return json.Marshal(items)
+	return json.Marshal(map[string]any{
+		"data": map[string]any{
+			"c0": map[string]any{
+				"issueCount": n,
+				"pageInfo":   map[string]any{"hasNextPage": false, "endCursor": ""},
+				"nodes":      nodes,
+			},
+		},
+	})
 }
 
-// gatedReadRunner serves eight flows. The read for f1 fails with a rate-limit error only after
-// seven other reads have started, so all eight reads run concurrently in the pool.
-type gatedReadRunner struct {
-	started chan struct{}
-	gate    chan struct{}
-	others  atomic.Int32
+type batchedChunkRunner struct {
+	mu          sync.Mutex
+	repoCount   int
+	phase1Calls int
+	failChunk   int
 }
 
-func (g *gatedReadRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
-	switch args[0] {
-	case "api":
+func (r *batchedChunkRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
+	if args[0] != "api" {
+		return ghrunner.Result{}, errors.New("unexpected gh command")
+	}
+	if args[1] != "graphql" {
 		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
-	case "search":
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		body, err := flowSearchJSON(8)
+	}
+	switch graphqlPhase(graphqlVars(args)["query"]) {
+	case "discovery":
+		body, err := repoSearchGraphQLJSON(r.repoCount)
 		if err != nil {
 			return ghrunner.Result{}, err
 		}
 		return ghrunner.Result{Stdout: body}, nil
-	case "issue":
-		if strings.HasPrefix(argValue(args, "--search"), "[f1] ") {
-			<-g.started
-			close(g.gate)
-			return ghrunner.Result{Stderr: []byte("API rate limit exceeded"), ExitCode: 1}, nil
+	case "issues":
+		r.mu.Lock()
+		r.phase1Calls++
+		call := r.phase1Calls
+		failChunk := r.failChunk
+		r.mu.Unlock()
+		if failChunk > 0 && call == failChunk {
+			return ghrunner.Result{
+				ExitCode: 1,
+				Stdout:   []byte(`{"errors":[{"type":"RATE_LIMITED","path":["r0"],"message":"API rate limit exceeded"}]}`),
+			}, nil
 		}
-		if g.others.Add(1) == 7 {
-			close(g.started)
-		}
-		<-g.gate
-		return ghrunner.Result{Stdout: []byte("[]")}, nil
+		return respondIssuesBatch(parseIssueAliases(args), func(string) ([]byte, *ghrunner.GraphQLError, error) {
+			return []byte("[]"), nil, nil
+		})
 	}
-	return ghrunner.Result{}, errors.New("unexpected gh command")
+	return ghrunner.Result{}, errors.New("unexpected graphql query")
 }
 
-func TestPollStopsNewReadsAfterRateLimit(t *testing.T) {
-	r := &gatedReadRunner{started: make(chan struct{}), gate: make(chan struct{})}
+func TestPollStopsSubsequentBatchChunkAfterRateLimit(t *testing.T) {
+	r := &batchedChunkRunner{repoCount: 25, failChunk: 1}
 	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
 
 	if !p.poll(context.Background()) {
 		t.Fatal("poll() = false, want a rate-limited poll")
 	}
 
-	got := p.Snapshot()
-	if got.BannerKind != snapshot.BannerRateLimit || !strings.Contains(got.Banner, "rate limit") {
-		t.Errorf("banner = %q kind %q, want rate-limit banner", got.Banner, got.BannerKind)
-	}
-	published := map[string]bool{}
-	for _, f := range got.Flows {
-		published[f.Key] = true
-	}
-	for i := 2; i <= 8; i++ {
-		if key := fmt.Sprintf("acme/api/f%d", i); !published[key] {
-			t.Errorf("in-flight flow %s missing from snapshot", key)
-		}
-	}
-	if published["acme/api/f1"] {
-		t.Errorf("rate-limited flow acme/api/f1 published without cached data")
-	}
-}
-
-// rateLimitEveryReadRunner serves nine flows. The read for f1 fails with a rate-limit error once the
-// pool is full. The other reads block at their issue call until the test releases them.
-type rateLimitEveryReadRunner struct {
-	mu         sync.Mutex
-	searches   []string
-	allStarted chan struct{}
-	release    chan struct{}
-}
-
-func (r *rateLimitEveryReadRunner) Run(_ context.Context, args ...string) (ghrunner.Result, error) {
-	switch args[0] {
-	case "api":
-		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
-	case "search":
-		if argValue(args, "--label") == "ship-it:spec" {
-			return ghrunner.Result{Stdout: []byte("[]")}, nil
-		}
-		body, err := flowSearchJSON(9)
-		if err != nil {
-			return ghrunner.Result{}, err
-		}
-		return ghrunner.Result{Stdout: body}, nil
-	case "issue":
-		search := argValue(args, "--search")
-		r.mu.Lock()
-		r.searches = append(r.searches, search)
-		n := len(r.searches)
-		r.mu.Unlock()
-		if n == maxConcurrentReads {
-			close(r.allStarted)
-		}
-		if strings.HasPrefix(search, "[f1] ") {
-			<-r.allStarted
-			return ghrunner.Result{Stderr: []byte("API rate limit exceeded"), ExitCode: 1}, nil
-		}
-		<-r.release
-		return ghrunner.Result{Stdout: []byte("[]")}, nil
-	}
-	return ghrunner.Result{}, errors.New("unexpected gh command")
-}
-
-func TestPollStartsNoReadAfterRateLimit(t *testing.T) {
-	r := &rateLimitEveryReadRunner{allStarted: make(chan struct{}), release: make(chan struct{})}
-	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
-
-	polled := make(chan bool, 1)
-	go func() { polled <- p.poll(context.Background()) }()
-	<-r.allStarted
-	for !p.gateClosed() {
-		time.Sleep(time.Millisecond)
-	}
-	close(r.release)
-	if !<-polled {
-		t.Fatal("poll() = false, want a rate-limited poll")
-	}
-
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if n := len(r.searches); n != maxConcurrentReads {
-		t.Errorf("flow reads = %d, want exactly the pool size %d", n, maxConcurrentReads)
+	calls := r.phase1Calls
+	r.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("Phase 1 calls = %d, want 1 (chunk 2 must not start after chunk 1 rate limit)", calls)
 	}
-	for _, s := range r.searches {
-		if strings.HasPrefix(s, "[f9] ") {
-			t.Errorf("ninth flow was read after a rate-limit error: %s", s)
-		}
+	got := p.Snapshot()
+	if got.BannerKind != snapshot.BannerRateLimit || !strings.Contains(got.Banner, "RATE_LIMITED") {
+		t.Errorf("banner = %q kind %q, want rate-limit banner with RATE_LIMITED", got.Banner, got.BannerKind)
+	}
+	if !p.gateClosed() {
+		t.Error("gateClosed() = false, want shared gate closed")
+	}
+	if len(got.Flows) != 0 {
+		t.Errorf("flows = %+v, want unread flows omitted after aborted chunk 1", got.Flows)
 	}
 }
 
 func TestPollRateLimitKeepsCachedFlowData(t *testing.T) {
-	r := &fakeRunner{}
-	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
 	p.poll(context.Background())
 	before := p.Snapshot()
 
-	r.flowErrRepo, r.flowErrSlug = "acme/api", "flow-a"
-	r.flowErr = errors.New("gh issue list: API rate limit exceeded")
+	clk.now = clk.now.Add(safetyNetInterval)
+	r.flowErrRepo = "acme/api"
+	r.flowErr = errors.New("gh api graphql: API rate limit exceeded")
 	if !p.poll(context.Background()) {
 		t.Fatal("poll() = false, want a rate-limited poll")
 	}
@@ -623,16 +837,23 @@ func TestPollRateLimitKeepsCachedFlowData(t *testing.T) {
 func TestPollRateLimitOmitsUnreadFlow(t *testing.T) {
 	r := &fakeRunner{
 		flowErrRepo: "acme/api",
-		flowErrSlug: "flow-a",
-		flowErr:     errors.New("gh issue list: API rate limit exceeded"),
+		flowErr:     errors.New("gh api graphql: API rate limit exceeded"),
 	}
 	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second})
 
-	p.poll(context.Background())
+	if !p.poll(context.Background()) {
+		t.Fatal("poll() = false, want a rate-limited poll")
+	}
 
 	got := p.Snapshot()
-	if len(got.Flows) != 1 || got.Flows[0].Key != "octocat/tools/flow-b" {
-		t.Errorf("flows = %+v, want only octocat/tools/flow-b", got.Flows)
+	if len(got.Flows) != 0 {
+		t.Errorf("flows = %+v, want all flows in aborted chunk omitted", got.Flows)
+	}
+	if got.BannerKind != snapshot.BannerRateLimit {
+		t.Errorf("bannerKind = %q, want %q", got.BannerKind, snapshot.BannerRateLimit)
+	}
+	if !p.gateClosed() {
+		t.Error("gateClosed() = false, want shared gate closed")
 	}
 }
 
@@ -642,7 +863,7 @@ func TestDiscoveryRateLimitKeepsPreviousSnapshot(t *testing.T) {
 	p.poll(context.Background())
 	before := p.Snapshot()
 
-	r.searchErr = errors.New("gh search issues: HTTP 429")
+	r.searchErr = errors.New("gh api graphql: HTTP 429")
 	if !p.poll(context.Background()) {
 		t.Fatal("poll() = false, want a rate-limited poll")
 	}
@@ -723,5 +944,50 @@ func TestRunStartsNextPollOneIntervalAfterStartOrImmediately(t *testing.T) {
 				t.Errorf("max concurrent gh calls during discovery = %d, want 1 (polls must not overlap)", n)
 			}
 		})
+	}
+}
+
+func TestPollCachesOrganizationsForTenMinutes(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	p.poll(context.Background())
+	if got := r.orgCalls.Load(); got != 1 {
+		t.Fatalf("org calls after first poll = %d, want 1", got)
+	}
+
+	clk.now = clk.now.Add(10*time.Minute - time.Second)
+	p.poll(context.Background())
+	if got := r.orgCalls.Load(); got != 1 {
+		t.Errorf("org calls within 10m TTL = %d, want 1", got)
+	}
+
+	clk.now = clk.now.Add(time.Second)
+	p.poll(context.Background())
+	if got := r.orgCalls.Load(); got != 2 {
+		t.Errorf("org calls after 10m TTL = %d, want 2", got)
+	}
+}
+
+func TestDiscoveryGraphQLRateLimitClosesGateAndSetsBanner(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+	p.poll(context.Background())
+
+	r.searchResult = &ghrunner.Result{
+		ExitCode: 1,
+		Stdout:   []byte(`{"errors":[{"type":"RATE_LIMITED","path":["c0"],"message":"API rate limit exceeded"}]}`),
+	}
+	if !p.poll(context.Background()) {
+		t.Fatal("poll() = false, want a rate-limited poll")
+	}
+	got := p.Snapshot()
+	if got.BannerKind != snapshot.BannerRateLimit || !strings.Contains(got.Banner, "RATE_LIMITED") {
+		t.Errorf("banner = %q kind %q, want rate-limit banner with RATE_LIMITED", got.Banner, got.BannerKind)
+	}
+	if !p.gateClosed() {
+		t.Error("gateClosed() = false, want shared gate closed")
 	}
 }
