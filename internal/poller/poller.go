@@ -18,11 +18,12 @@ const scopedMaxAge = 60 * time.Second
 
 // Config holds the inputs for a Poller. Nil Now and Wait use the real clock.
 type Config struct {
-	Runner   ghrunner.Runner
-	Login    string
-	Interval time.Duration
-	Now      func() time.Time
-	Wait     func(ctx context.Context, d time.Duration) bool
+	Runner    ghrunner.Runner
+	Login     string
+	Interval  time.Duration
+	CachePath string
+	Now       func() time.Time
+	Wait      func(ctx context.Context, d time.Duration) bool
 }
 
 // Poller runs discovery and flow reads on an interval, serves scoped reads, and publishes the latest snapshot.
@@ -48,6 +49,8 @@ type Poller struct {
 	stopped bool
 	// wg tracks active background scoped reads so Run waits for them on exit.
 	wg sync.WaitGroup
+	// saveMu serializes disk cache writes so older snapshots never overwrite newer ones.
+	saveMu sync.Mutex
 }
 
 // repoRead is one repository read in progress. Callers that share it wait on done and then read err.
@@ -64,7 +67,7 @@ type repoBatchItem struct {
 	read   *repoRead
 }
 
-// New returns a Poller that serves the pending snapshot until its first poll completes.
+// New returns a Poller initialized from cfg.CachePath when a valid disk cache exists, or pending otherwise.
 func New(cfg Config) *Poller {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -72,17 +75,39 @@ func New(cfg Config) *Poller {
 	if cfg.Wait == nil {
 		cfg.Wait = sleep
 	}
+	ownerCache := discovery.NewOwnerCache(cfg.Now)
+	cache := newFlowCache()
+	var found discovery.Result
 	snap := snapshot.Pending{}.Snapshot()
+	if cfg.CachePath != "" {
+		if dc, ok := loadDiskCache(cfg.CachePath); ok {
+			ownerCache.Seed(cfg.Login, dc.Owners, dc.SavedAt)
+			found, cache, snap = hydrateDiskCache(dc)
+		}
+	}
 	snap.IntervalSeconds = int(cfg.Interval / time.Second)
 	return &Poller{
 		cfg:         cfg,
-		cache:       newFlowCache(),
-		ownerCache:  discovery.NewOwnerCache(cfg.Now),
+		cache:       cache,
+		ownerCache:  ownerCache,
 		snap:        snap,
+		found:       found,
 		inflight:    map[string]*repoRead{},
 		subscribers: map[chan snapshot.Event]struct{}{},
 		bgCtx:       context.Background(),
 	}
+}
+
+func (p *Poller) saveCache() {
+	if p.cfg.CachePath == "" {
+		return
+	}
+	p.saveMu.Lock()
+	defer p.saveMu.Unlock()
+	p.mu.Lock()
+	dc := buildDiskCache(p.cfg.Now(), p.snap, p.found, p.cache)
+	p.mu.Unlock()
+	_ = saveDiskCache(p.cfg.CachePath, dc)
 }
 
 // Subscribe registers a listener that receives coalesced snapshot events on each publish.
@@ -401,7 +426,6 @@ func (p *Poller) poll(ctx context.Context) bool {
 	limitErr := p.readRepos(ctx, found.Keys, found.Issues, fullRead)
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	now := p.cfg.Now()
 	warnings := append([]string{}, found.Warnings...)
 	flows := make([]snapshot.Flow, 0, len(found.Keys))
@@ -422,6 +446,8 @@ func (p *Poller) poll(ctx context.Context) bool {
 	}
 	p.snap.PollCompletedAt = &now
 	p.snap.State = snapshot.StateReady
+	p.snap.Source = snapshot.SourceLive
+	p.snap.CachedAt = nil
 	p.snap.Owners = owners
 	p.snap.Warnings = warnings
 	p.snap.Flows = flows
@@ -435,6 +461,11 @@ func (p *Poller) poll(ctx context.Context) bool {
 		p.clearExpiredBannerLocked(now)
 	}
 	p.bumpAndNotifyLocked()
+	shouldSave := limitErr == nil && ctx.Err() == nil
+	p.mu.Unlock()
+	if shouldSave {
+		p.saveCache()
+	}
 	return limitErr != nil
 }
 
@@ -540,6 +571,7 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem, ad
 	now := p.cfg.Now()
 	var updated []snapshot.Flow
 	completed := 0
+	batchSaved := false
 	switch {
 	case limited:
 		p.snap.Banner = err.Error()
@@ -576,6 +608,7 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem, ad
 			}
 			if ctx.Err() == nil {
 				p.cache.setRepoLastRead(item.repo, startedAt)
+				batchSaved = true
 			}
 			for _, k := range item.active {
 				fres, exists := res.Flows[k.Slug]
@@ -624,6 +657,9 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem, ad
 	p.mu.Unlock()
 	for _, item := range items {
 		close(item.read.done)
+	}
+	if batchSaved && !limited {
+		p.saveCache()
 	}
 
 	if limited {

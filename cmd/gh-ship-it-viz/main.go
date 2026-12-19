@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -56,6 +57,17 @@ func checkLogin(ctx context.Context, runner ghrunner.Runner) (string, error) {
 	return strings.TrimSpace(string(res.Stdout)), nil
 }
 
+// resolveCachePath returns the per-login cache-v1.json path under userCacheDir.
+// On error, it warns on stderr and returns an empty string so startup continues without a disk cache.
+func resolveCachePath(userCacheDir func() (string, error), login string, stderr io.Writer) string {
+	dir, err := userCacheDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: could not resolve cache directory: %v\n", err)
+		return ""
+	}
+	return filepath.Join(dir, "gh-ship-it-viz", login, "cache-v1.json")
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, runner ghrunner.Runner, open func(string) error) int {
 	cfg, err := parseArgs(args, stderr)
 	if err != nil {
@@ -81,7 +93,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, runner gh
 		}
 	}
 
-	p := poller.New(poller.Config{Runner: runner, Login: login, Interval: cfg.interval})
+	cachePath := resolveCachePath(os.UserCacheDir, login, stderr)
+	p := poller.New(poller.Config{Runner: runner, Login: login, Interval: cfg.interval, CachePath: cachePath})
 	go p.Run(ctx)
 	go func() { p.SetDrift(drift.Check(ctx, runner, drift.Pinned)) }()
 	srv := &http.Server{Handler: server.Handler(p, web.UI)}

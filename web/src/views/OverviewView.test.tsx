@@ -272,4 +272,52 @@ describe("OverviewView", () => {
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     });
   });
+
+  it("shows cached age pill on warm start and removes it once source becomes live", async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            source: "cache",
+            cachedAt: twoHoursAgo,
+            progress: { phase: "reading", done: 1, total: 3 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            source: "cache",
+            cachedAt: twoHoursAgo,
+            progress: { phase: "idle", done: 0, total: 0 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            source: "live",
+            cachedAt: null,
+            progress: { phase: "idle", done: 0, total: 0 },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+
+    expect(await screen.findByText("Showing data from 2h ago · refreshing")).toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+    expect(await screen.findByText("Showing data from 2h ago")).toBeInTheDocument();
+    expect(screen.queryByText(/· refreshing/)).not.toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Showing data from/)).not.toBeInTheDocument();
+    });
+  });
 });

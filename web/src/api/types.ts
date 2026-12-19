@@ -42,6 +42,8 @@ export interface Envelope {
   version: number;
   progress: Progress;
   paused: boolean;
+  source: "cache" | "live";
+  cachedAt: string | null;
   pollCompletedAt: string | null;
   banner: string;
   bannerKind: string;

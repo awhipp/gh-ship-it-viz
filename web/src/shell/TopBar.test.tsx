@@ -3,10 +3,11 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { TopBar } from "./TopBar";
+import { SnapshotEventsContext, type SnapshotEventsState } from "../api/events";
 import { overviewFixture } from "../test/fixtures";
 
-function renderBar(client: QueryClient, path = "/") {
-  return render(
+function renderBar(client: QueryClient, path = "/", events?: SnapshotEventsState) {
+  const tree = (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
@@ -15,7 +16,10 @@ function renderBar(client: QueryClient, path = "/") {
           <Route path="*" element={<TopBar />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
+  );
+  return render(
+    events ? <SnapshotEventsContext.Provider value={events}>{tree}</SnapshotEventsContext.Provider> : tree,
   );
 }
 
@@ -92,5 +96,63 @@ describe("TopBar", () => {
     renderBar(client);
 
     expect(screen.getByText("Connecting")).toBeInTheDocument();
+  });
+
+  it("renders a thin top progress bar while refreshing and hides it when idle", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const client = new QueryClient();
+    client.setQueryData(
+      ["overview"],
+      overviewFixture({ source: "cache", cachedAt: "2026-12-18T08:00:00Z", progress: { phase: "reading", done: 1, total: 3 } }),
+    );
+
+    const { rerender } = renderBar(client);
+    expect(screen.getByRole("progressbar", { name: "Refreshing data" })).toBeInTheDocument();
+
+    const idleEvents: SnapshotEventsState = {
+      connected: true,
+      latestEvent: {
+        version: 2,
+        progress: { phase: "idle", done: 0, total: 0 },
+        pollCompletedAt: "2026-12-18T10:00:05Z",
+        nextPollAt: null,
+        banner: "",
+        bannerKind: "",
+        paused: false,
+      },
+    };
+    rerender(
+      <SnapshotEventsContext.Provider value={idleEvents}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/repos/acme/widgets"]}>
+            <Routes>
+              <Route path="/repos/:owner/:repo" element={<TopBar />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </SnapshotEventsContext.Provider>,
+    );
+    expect(screen.queryByRole("progressbar", { name: "Refreshing data" })).not.toBeInTheDocument();
+
+    const activeEvents: SnapshotEventsState = {
+      connected: true,
+      latestEvent: {
+        ...idleEvents.latestEvent!,
+        version: 3,
+        progress: { phase: "discovery", done: 0, total: 0 },
+      },
+    };
+    rerender(
+      <SnapshotEventsContext.Provider value={activeEvents}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/repos/acme/widgets"]}>
+            <Routes>
+              <Route path="/repos/:owner/:repo" element={<TopBar />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </SnapshotEventsContext.Provider>,
+    );
+    expect(screen.getByRole("progressbar", { name: "Refreshing data" })).toBeInTheDocument();
   });
 });

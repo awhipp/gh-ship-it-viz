@@ -8,6 +8,12 @@ const StatePending = "pending"
 // StateReady is served once a poll has completed without error.
 const StateReady = "ready"
 
+// SourceCache marks a snapshot served from the persisted disk cache.
+const SourceCache = "cache"
+
+// SourceLive marks a snapshot produced from live GitHub polls.
+const SourceLive = "live"
+
 // BannerRateLimit marks a banner raised by a GitHub rate-limit error; nextPollAt gives the retry time.
 const BannerRateLimit = "rate-limit"
 
@@ -137,6 +143,8 @@ type Snapshot struct {
 	Progress        Progress   `json:"progress"`
 	Paused          bool       `json:"paused"`
 	State           string     `json:"state"`
+	Source          string     `json:"source"`
+	CachedAt        *time.Time `json:"cachedAt"`
 	PollCompletedAt *time.Time `json:"pollCompletedAt"`
 	NextPollAt      *time.Time `json:"nextPollAt"`
 	IntervalSeconds int        `json:"intervalSeconds"`
@@ -162,6 +170,7 @@ func (Pending) Snapshot() Snapshot {
 	return Snapshot{
 		Progress:     Progress{Phase: PhaseIdle},
 		State:        StatePending,
+		Source:       SourceLive,
 		Owners:       []string{},
 		Repositories: []string{},
 		Warnings:     []string{},

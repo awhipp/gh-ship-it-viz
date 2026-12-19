@@ -79,6 +79,8 @@ func TestBuildOverviewPassesEnvelopeThrough(t *testing.T) {
 		Progress:        Progress{Phase: PhaseReading, Done: 2, Total: 5},
 		Paused:          true,
 		State:           StateReady,
+		Source:          SourceCache,
+		CachedAt:        &completed,
 		PollCompletedAt: &completed,
 		NextPollAt:      &next,
 		Banner:          "rate limited",
@@ -90,8 +92,8 @@ func TestBuildOverviewPassesEnvelopeThrough(t *testing.T) {
 
 	o := BuildOverview(s)
 
-	if o.Version != s.Version || o.Progress != s.Progress || o.Paused != s.Paused {
-		t.Errorf("version/progress/paused = %d %+v %v, want %d %+v %v", o.Version, o.Progress, o.Paused, s.Version, s.Progress, s.Paused)
+	if o.Version != s.Version || o.Progress != s.Progress || o.Paused != s.Paused || o.Source != s.Source || o.CachedAt != s.CachedAt {
+		t.Errorf("version/progress/paused/source/cachedAt = %d %+v %v %q %v, want %d %+v %v %q %v", o.Version, o.Progress, o.Paused, o.Source, o.CachedAt, s.Version, s.Progress, s.Paused, s.Source, s.CachedAt)
 	}
 	if o.State != s.State || o.Banner != s.Banner || o.BannerKind != s.BannerKind {
 		t.Errorf("state or banner = %q %q %q, want %q %q %q", o.State, o.Banner, o.BannerKind, s.State, s.Banner, s.BannerKind)
@@ -111,8 +113,8 @@ func TestBuildOverviewPassesEnvelopeThrough(t *testing.T) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("unmarshal overview: %v", err)
 	}
-	if raw["version"] != float64(7) || raw["paused"] != true {
-		t.Errorf("overview JSON version/paused = %v/%v, want 7/true", raw["version"], raw["paused"])
+	if raw["version"] != float64(7) || raw["paused"] != true || raw["source"] != SourceCache || raw["cachedAt"] != "2026-01-02T03:04:05Z" {
+		t.Errorf("overview JSON version/paused/source/cachedAt = %v/%v/%v/%v, want 7/true/cache/2026-01-02T03:04:05Z", raw["version"], raw["paused"], raw["source"], raw["cachedAt"])
 	}
 	prog, ok := raw["progress"].(map[string]any)
 	if !ok || prog["phase"] != PhaseReading || prog["done"] != float64(2) || prog["total"] != float64(5) {
@@ -124,6 +126,9 @@ func TestBuildOverviewPendingHasNoNilCollections(t *testing.T) {
 	p := Pending{}.Snapshot()
 	if p.Progress != (Progress{Phase: PhaseIdle}) {
 		t.Errorf("pending progress = %+v, want idle 0/0", p.Progress)
+	}
+	if p.Source != SourceLive || p.CachedAt != nil {
+		t.Errorf("pending source/cachedAt = %q/%v, want live/nil", p.Source, p.CachedAt)
 	}
 	o := BuildOverview(p)
 

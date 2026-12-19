@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
@@ -130,16 +131,19 @@ func TestBuildRepoPendingHasNoNilCollections(t *testing.T) {
 }
 
 func TestBuildRepoPassesVersionProgressAndPaused(t *testing.T) {
+	cachedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	s := Snapshot{
 		State:    StateReady,
 		Version:  12,
 		Progress: Progress{Phase: PhaseReading, Done: 3, Total: 4},
 		Paused:   true,
+		Source:   SourceCache,
+		CachedAt: &cachedAt,
 	}
 	d := BuildRepo("acme/api", nil, s)
 
-	if d.Version != 12 || d.Progress != s.Progress || !d.Paused {
-		t.Errorf("repo envelope metadata = %d %+v %v, want 12 %+v true", d.Version, d.Progress, d.Paused, s.Progress)
+	if d.Version != 12 || d.Progress != s.Progress || !d.Paused || d.Source != SourceCache || d.CachedAt != &cachedAt {
+		t.Errorf("repo envelope metadata = %d %+v %v %q %v, want 12 %+v true cache %v", d.Version, d.Progress, d.Paused, d.Source, d.CachedAt, s.Progress, &cachedAt)
 	}
 	body, err := json.Marshal(d)
 	if err != nil {
@@ -149,8 +153,8 @@ func TestBuildRepoPassesVersionProgressAndPaused(t *testing.T) {
 	if err := json.Unmarshal(body, &raw); err != nil {
 		t.Fatalf("unmarshal repo: %v", err)
 	}
-	if raw["version"] != float64(12) || raw["paused"] != true {
-		t.Errorf("repo JSON version/paused = %v/%v, want 12/true", raw["version"], raw["paused"])
+	if raw["version"] != float64(12) || raw["paused"] != true || raw["source"] != SourceCache || raw["cachedAt"] != "2026-01-02T03:04:05Z" {
+		t.Errorf("repo JSON version/paused/source/cachedAt = %v/%v/%v/%v, want 12/true/cache/2026-01-02T03:04:05Z", raw["version"], raw["paused"], raw["source"], raw["cachedAt"])
 	}
 	prog, ok := raw["progress"].(map[string]any)
 	if !ok || prog["phase"] != PhaseReading || prog["done"] != float64(3) || prog["total"] != float64(4) {

@@ -51,6 +51,8 @@ type Envelope struct {
 	Progress        Progress   `json:"progress"`
 	Paused          bool       `json:"paused"`
 	State           string     `json:"state"`
+	Source          string     `json:"source"`
+	CachedAt        *time.Time `json:"cachedAt"`
 	PollCompletedAt *time.Time `json:"pollCompletedAt"`
 	NextPollAt      *time.Time `json:"nextPollAt"`
 	IntervalSeconds int        `json:"intervalSeconds"`
@@ -67,6 +69,8 @@ func envelopeOf(s Snapshot) Envelope {
 		Progress:        s.Progress,
 		Paused:          s.Paused,
 		State:           s.State,
+		Source:          s.Source,
+		CachedAt:        s.CachedAt,
 		PollCompletedAt: s.PollCompletedAt,
 		NextPollAt:      s.NextPollAt,
 		IntervalSeconds: s.IntervalSeconds,

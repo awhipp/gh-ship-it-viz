@@ -4,6 +4,8 @@ const envelope = {
   version: 1,
   progress: { phase: "idle" as const, done: 0, total: 0 },
   paused: false,
+  source: "live" as const,
+  cachedAt: null as string | null,
   pollCompletedAt: "2026-12-18T10:00:00Z" as string | null,
   banner: "",
   bannerKind: "",

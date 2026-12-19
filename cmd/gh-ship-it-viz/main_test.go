@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +149,61 @@ func TestRunBrowserFailureKeepsGoing(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "warning") {
 		t.Errorf("stderr = %q, want a browser warning", stderr.String())
+	}
+}
+
+func TestResolveCachePathPerLoginAndFallbackOnError(t *testing.T) {
+	base := t.TempDir()
+	okDir := func() (string, error) { return base, nil }
+	var stderr bytes.Buffer
+
+	alice := resolveCachePath(okDir, "alice", &stderr)
+	bob := resolveCachePath(okDir, "bob", &stderr)
+	wantAlice := filepath.Join(base, "gh-ship-it-viz", "alice", "cache-v1.json")
+	wantBob := filepath.Join(base, "gh-ship-it-viz", "bob", "cache-v1.json")
+	if alice != wantAlice || bob != wantBob || alice == bob {
+		t.Errorf("paths = %q, %q; want %q, %q", alice, bob, wantAlice, wantBob)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("unexpected stderr = %q", stderr.String())
+	}
+
+	failDir := func() (string, error) { return "", errors.New("no cache dir") }
+	got := resolveCachePath(failDir, "alice", &stderr)
+	if got != "" {
+		t.Errorf("fallback path = %q, want empty string", got)
+	}
+	if !strings.Contains(stderr.String(), "warning") || !strings.Contains(stderr.String(), "no cache dir") {
+		t.Errorf("stderr = %q, want warning with error text", stderr.String())
+	}
+}
+
+func TestRunStartsCleanlyWhenCacheMissingOrCorrupt(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", base)
+	t.Setenv("LOCALAPPDATA", base)
+	t.Setenv("HOME", base)
+
+	runner := &fakeRunner{res: ghrunner.Result{Stdout: []byte("octocat\n")}}
+
+	// Missing cache file.
+	var stderr bytes.Buffer
+	code := run(canceledCtx(), []string{"--no-open"}, io.Discard, &stderr, runner, nil)
+	if code != 0 {
+		t.Fatalf("exit code with missing cache = %d, want 0 (stderr=%s)", code, stderr.String())
+	}
+
+	// Corrupt cache file.
+	cachePath := filepath.Join(base, "gh-ship-it-viz", "octocat", "cache-v1.json")
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o700); err != nil {
+		t.Fatalf("mkdir cache dir: %v", err)
+	}
+	if err := os.WriteFile(cachePath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatalf("write corrupt cache: %v", err)
+	}
+	stderr.Reset()
+	code = run(canceledCtx(), []string{"--no-open"}, io.Discard, &stderr, runner, nil)
+	if code != 0 {
+		t.Fatalf("exit code with corrupt cache = %d, want 0 (stderr=%s)", code, stderr.String())
 	}
 }
