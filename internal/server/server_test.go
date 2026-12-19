@@ -1,16 +1,21 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 )
@@ -155,6 +160,63 @@ func (s staticSource) RefreshFlow(_ context.Context, repo, slug string) bool {
 		*s.flowRefreshed = repo + "/" + slug
 	}
 	return s.flowKnown
+}
+
+func (s staticSource) Subscribe() (<-chan snapshot.Event, func()) {
+	return make(chan snapshot.Event), func() {}
+}
+
+type eventSource struct {
+	mu           sync.Mutex
+	snap         snapshot.Snapshot
+	subscribers  map[chan snapshot.Event]struct{}
+	unsubscribed atomic.Int32
+}
+
+func newEventSource(snap snapshot.Snapshot) *eventSource {
+	return &eventSource{
+		snap:        snap,
+		subscribers: map[chan snapshot.Event]struct{}{},
+	}
+}
+
+func (s *eventSource) Snapshot() snapshot.Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.snap
+}
+
+func (s *eventSource) RefreshRepo(context.Context, string) bool        { return false }
+func (s *eventSource) RefreshFlow(context.Context, string, string) bool { return false }
+
+func (s *eventSource) Subscribe() (<-chan snapshot.Event, func()) {
+	ch := make(chan snapshot.Event, 4)
+	s.mu.Lock()
+	s.subscribers[ch] = struct{}{}
+	s.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			s.mu.Lock()
+			delete(s.subscribers, ch)
+			s.mu.Unlock()
+			s.unsubscribed.Add(1)
+		})
+	}
+}
+
+func (s *eventSource) emit(ev snapshot.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.subscribers {
+		ch <- ev
+	}
+}
+
+func (s *eventSource) subscriberCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.subscribers)
 }
 
 func TestOverviewReadyEncodesEnvelopeAndSummaries(t *testing.T) {
@@ -601,6 +663,105 @@ func TestConditionalGETOverviewRepoFlow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEventsStreamsInitialUpdatesHeartbeatAndCleansUp(t *testing.T) {
+	oldInterval := sseHeartbeatInterval
+	sseHeartbeatInterval = 30 * time.Millisecond
+	defer func() { sseHeartbeatInterval = oldInterval }()
+
+	src := newEventSource(snapshot.Snapshot{
+		Version:  1,
+		Progress: snapshot.Progress{Phase: snapshot.PhaseIdle},
+		State:    snapshot.StatePending,
+		Banner:   "initial",
+	})
+	srv := httptest.NewServer(Handler(src, testUI))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("GET /api/events: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Errorf("Content-Type = %q, want text/event-stream", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("Cache-Control = %q, want no-cache", cc)
+	}
+	if conn := resp.Header.Get("Connection"); conn != "keep-alive" {
+		t.Errorf("Connection = %q, want keep-alive", conn)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	readLine := func() string {
+		t.Helper()
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE line: %v", err)
+		}
+		return line
+	}
+	readEvent := func() snapshot.Event {
+		t.Helper()
+		line := readLine()
+		if !strings.HasPrefix(line, "data: ") {
+			t.Fatalf("SSE line = %q, want data prefix", line)
+		}
+		if sep := readLine(); sep != "\n" {
+			t.Fatalf("SSE separator = %q, want blank line", sep)
+		}
+		var ev snapshot.Event
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+			t.Fatalf("decode SSE event: %v", err)
+		}
+		return ev
+	}
+
+	initial := readEvent()
+	if initial.Version != 1 || initial.Banner != "initial" || initial.Progress.Phase != snapshot.PhaseIdle {
+		t.Errorf("initial event = %+v, want version 1 banner initial phase idle", initial)
+	}
+
+	// Duplicate version should be skipped; next bumped version should arrive.
+	src.emit(snapshot.Event{Version: 1, Banner: "duplicate"})
+	src.emit(snapshot.Event{Version: 2, Banner: "updated", Progress: snapshot.Progress{Phase: snapshot.PhaseReading, Done: 1, Total: 3}, Paused: true})
+
+	next := readEvent()
+	if next.Version != 2 || next.Banner != "updated" || next.Progress.Done != 1 || next.Progress.Total != 3 || !next.Paused {
+		t.Errorf("next event = %+v, want version 2 updated reading 1/3 paused", next)
+	}
+
+	comment := readLine()
+	if !strings.HasPrefix(comment, ":") {
+		t.Errorf("heartbeat = %q, want comment line starting with ':'", comment)
+	}
+	if sep := readLine(); sep != "\n" {
+		t.Errorf("heartbeat separator = %q, want blank line", sep)
+	}
+
+	cancel()
+	_, _ = io.Copy(io.Discard, resp.Body)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if src.subscriberCount() == 0 && src.unsubscribed.Load() == 1 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Errorf("after disconnect subscribers=%d unsubscribed=%d, want 0 and 1", src.subscriberCount(), src.unsubscribed.Load())
 }
 
 func strPtr(s string) *string { return &s }

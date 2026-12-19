@@ -11,6 +11,45 @@ const StateReady = "ready"
 // BannerRateLimit marks a banner raised by a GitHub rate-limit error; nextPollAt gives the retry time.
 const BannerRateLimit = "rate-limit"
 
+// Progress phases reported by the poller while refreshing snapshots.
+const (
+	PhaseOwners    = "owners"
+	PhaseDiscovery = "discovery"
+	PhaseReading   = "reading"
+	PhaseIdle      = "idle"
+)
+
+// Progress describes the current poll phase and flow reading progress.
+type Progress struct {
+	Phase string `json:"phase"`
+	Done  int    `json:"done"`
+	Total int    `json:"total"`
+}
+
+// Event is the compact snapshot update payload streamed over server-sent events.
+type Event struct {
+	Version         int        `json:"version"`
+	Progress        Progress   `json:"progress"`
+	PollCompletedAt *time.Time `json:"pollCompletedAt"`
+	NextPollAt      *time.Time `json:"nextPollAt"`
+	Banner          string     `json:"banner"`
+	BannerKind      string     `json:"bannerKind"`
+	Paused          bool       `json:"paused"`
+}
+
+// EventOf extracts the event payload corresponding to s.
+func EventOf(s Snapshot) Event {
+	return Event{
+		Version:         s.Version,
+		Progress:        s.Progress,
+		PollCompletedAt: s.PollCompletedAt,
+		NextPollAt:      s.NextPollAt,
+		Banner:          s.Banner,
+		BannerKind:      s.BannerKind,
+		Paused:          s.Paused,
+	}
+}
+
 // Drift statuses reported by the routing drift check. An empty status means the check has not finished.
 const (
 	DriftCurrent     = "current"
@@ -92,6 +131,9 @@ type Flow struct {
 
 // Snapshot is the poller's published state, from which overview documents are built.
 type Snapshot struct {
+	Version         int        `json:"version"`
+	Progress        Progress   `json:"progress"`
+	Paused          bool       `json:"paused"`
 	State           string     `json:"state"`
 	PollCompletedAt *time.Time `json:"pollCompletedAt"`
 	NextPollAt      *time.Time `json:"nextPollAt"`
@@ -116,6 +158,7 @@ type Pending struct{}
 // Snapshot reports the pending state with empty lists, so the JSON carries arrays rather than null.
 func (Pending) Snapshot() Snapshot {
 	return Snapshot{
+		Progress:     Progress{Phase: PhaseIdle},
 		State:        StatePending,
 		Owners:       []string{},
 		Repositories: []string{},

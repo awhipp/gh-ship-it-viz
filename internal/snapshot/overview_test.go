@@ -1,8 +1,10 @@
 package snapshot
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
@@ -70,27 +72,60 @@ func TestBuildOverviewCountsPerRepoAndTotals(t *testing.T) {
 }
 
 func TestBuildOverviewPassesEnvelopeThrough(t *testing.T) {
+	completed := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	next := completed.Add(time.Minute)
 	s := Snapshot{
-		State:      StateReady,
-		Banner:     "rate limited",
-		BannerKind: BannerRateLimit,
-		Owners:     []string{"acme"},
-		Warnings:   []string{"w1"},
-		Drift:      Drift{Status: DriftChanged, PinnedVersion: "v1", LatestVersion: "v2"},
+		Version:         7,
+		Progress:        Progress{Phase: PhaseReading, Done: 2, Total: 5},
+		Paused:          true,
+		State:           StateReady,
+		PollCompletedAt: &completed,
+		NextPollAt:      &next,
+		Banner:          "rate limited",
+		BannerKind:      BannerRateLimit,
+		Owners:          []string{"acme"},
+		Warnings:        []string{"w1"},
+		Drift:           Drift{Status: DriftChanged, PinnedVersion: "v1", LatestVersion: "v2"},
 	}
 
 	o := BuildOverview(s)
 
+	if o.Version != s.Version || o.Progress != s.Progress || o.Paused != s.Paused {
+		t.Errorf("version/progress/paused = %d %+v %v, want %d %+v %v", o.Version, o.Progress, o.Paused, s.Version, s.Progress, s.Paused)
+	}
 	if o.State != s.State || o.Banner != s.Banner || o.BannerKind != s.BannerKind {
 		t.Errorf("state or banner = %q %q %q, want %q %q %q", o.State, o.Banner, o.BannerKind, s.State, s.Banner, s.BannerKind)
 	}
 	if !reflect.DeepEqual(o.Owners, s.Owners) || !reflect.DeepEqual(o.Warnings, s.Warnings) || o.Drift != s.Drift {
 		t.Errorf("owners, warnings, or drift not passed through: %+v", o)
 	}
+	ev := EventOf(s)
+	if ev.Version != 7 || ev.Progress != s.Progress || !ev.Paused || ev.Banner != s.Banner || ev.BannerKind != s.BannerKind || ev.PollCompletedAt != &completed || ev.NextPollAt != &next {
+		t.Errorf("EventOf = %+v, want matching snapshot metadata", ev)
+	}
+	body, err := json.Marshal(o)
+	if err != nil {
+		t.Fatalf("marshal overview: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("unmarshal overview: %v", err)
+	}
+	if raw["version"] != float64(7) || raw["paused"] != true {
+		t.Errorf("overview JSON version/paused = %v/%v, want 7/true", raw["version"], raw["paused"])
+	}
+	prog, ok := raw["progress"].(map[string]any)
+	if !ok || prog["phase"] != PhaseReading || prog["done"] != float64(2) || prog["total"] != float64(5) {
+		t.Errorf("overview JSON progress = %v, want reading 2/5", raw["progress"])
+	}
 }
 
 func TestBuildOverviewPendingHasNoNilCollections(t *testing.T) {
-	o := BuildOverview(Pending{}.Snapshot())
+	p := Pending{}.Snapshot()
+	if p.Progress != (Progress{Phase: PhaseIdle}) {
+		t.Errorf("pending progress = %+v, want idle 0/0", p.Progress)
+	}
+	o := BuildOverview(p)
 
 	if o.Repositories == nil {
 		t.Errorf("repositories is nil, want an empty slice")

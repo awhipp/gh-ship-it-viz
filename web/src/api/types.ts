@@ -20,7 +20,28 @@ export interface Drift {
   latestVersion?: string;
 }
 
+export type ProgressPhase = "owners" | "discovery" | "reading" | "idle";
+
+export interface Progress {
+  phase: ProgressPhase;
+  done: number;
+  total: number;
+}
+
+export interface SnapshotEvent {
+  version: number;
+  progress: Progress;
+  pollCompletedAt: string | null;
+  nextPollAt: string | null;
+  banner: string;
+  bannerKind: string;
+  paused: boolean;
+}
+
 export interface Envelope {
+  version: number;
+  progress: Progress;
+  paused: boolean;
   banner: string;
   bannerKind: string;
   nextPollAt: string | null;

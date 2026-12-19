@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { getJson } from "./client";
+import { useSnapshotEventsState } from "./events";
 import type { Overview } from "./types";
 
 const pendingIntervalMs = 5000;
@@ -11,9 +12,10 @@ export function overviewRefetchInterval(overview: Overview | undefined): number 
 }
 
 export function useOverview() {
+  const { connected } = useSnapshotEventsState();
   return useQuery({
     queryKey: ["overview"],
     queryFn: () => getJson<Overview>("/api/overview"),
-    refetchInterval: (query) => overviewRefetchInterval(query.state.data),
+    refetchInterval: (query) => (connected ? false : overviewRefetchInterval(query.state.data)),
   });
 }

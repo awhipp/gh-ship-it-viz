@@ -157,4 +157,36 @@ func TestBuildFlowPendingDocumentHasEmptyLists(t *testing.T) {
 	if d.State != StatePending {
 		t.Errorf("state = %q, want %q", d.State, StatePending)
 	}
+	if d.Progress != (Progress{Phase: PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", d.Progress)
+	}
+}
+
+func TestBuildFlowPassesVersionProgressAndPaused(t *testing.T) {
+	s := Snapshot{
+		State:    StateReady,
+		Version:  9,
+		Progress: Progress{Phase: PhaseDiscovery, Done: 0, Total: 0},
+		Paused:   true,
+	}
+	d := BuildFlow(Flow{Repository: "acme/api", Slug: "flow-a"}, s)
+
+	if d.Version != 9 || d.Progress != s.Progress || !d.Paused {
+		t.Errorf("flow envelope metadata = %d %+v %v, want 9 %+v true", d.Version, d.Progress, d.Paused, s.Progress)
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal flow: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("unmarshal flow: %v", err)
+	}
+	if raw["version"] != float64(9) || raw["paused"] != true {
+		t.Errorf("flow JSON version/paused = %v/%v, want 9/true", raw["version"], raw["paused"])
+	}
+	prog, ok := raw["progress"].(map[string]any)
+	if !ok || prog["phase"] != PhaseDiscovery || prog["done"] != float64(0) || prog["total"] != float64(0) {
+		t.Errorf("flow JSON progress = %v, want discovery 0/0", raw["progress"])
+	}
 }

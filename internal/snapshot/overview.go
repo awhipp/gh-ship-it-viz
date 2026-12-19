@@ -33,6 +33,9 @@ type Totals struct {
 
 // Envelope holds the poll status, banners, and drift that every document carries.
 type Envelope struct {
+	Version         int        `json:"version"`
+	Progress        Progress   `json:"progress"`
+	Paused          bool       `json:"paused"`
 	State           string     `json:"state"`
 	PollCompletedAt *time.Time `json:"pollCompletedAt"`
 	NextPollAt      *time.Time `json:"nextPollAt"`
@@ -46,6 +49,9 @@ type Envelope struct {
 
 func envelopeOf(s Snapshot) Envelope {
 	return Envelope{
+		Version:         s.Version,
+		Progress:        s.Progress,
+		Paused:          s.Paused,
 		State:           s.State,
 		PollCompletedAt: s.PollCompletedAt,
 		NextPollAt:      s.NextPollAt,

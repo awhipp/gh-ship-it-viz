@@ -991,3 +991,119 @@ func TestDiscoveryGraphQLRateLimitClosesGateAndSetsBanner(t *testing.T) {
 		t.Error("gateClosed() = false, want shared gate closed")
 	}
 }
+
+func TestVersionMonotonicAcrossPublishSites(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Fatalf("initial progress = %+v, want idle 0/0", got)
+	}
+
+	prev := p.Snapshot().Version
+	checkBump := func(label string) int {
+		t.Helper()
+		got := p.Snapshot().Version
+		if got <= prev {
+			t.Fatalf("%s: version = %d, want > %d", label, got, prev)
+		}
+		prev = got
+		return got
+	}
+
+	p.SetDrift(snapshot.Drift{Status: snapshot.DriftCurrent, PinnedVersion: "v1"})
+	checkBump("SetDrift")
+
+	p.poll(context.Background())
+	checkBump("poll completion")
+
+	if len(p.found.Keys) == 0 {
+		t.Fatal("expected discovered keys after poll")
+	}
+	p.mu.Lock()
+	p.publishFlowLocked(p.found.Keys[0])
+	p.mu.Unlock()
+	checkBump("publishFlowLocked")
+
+	r.searchErr = errors.New("boom")
+	p.poll(context.Background())
+	checkBump("poll error")
+
+	r.searchErr = errors.New("gh api graphql: HTTP 429")
+	r.rateLimitJSON = fmt.Sprintf(`{"resources":{"graphql":{"remaining":0,"reset":%d}}}`, clk.now.Add(5*time.Minute).Unix())
+	p.poll(context.Background())
+	checkBump("rate-limit backoff")
+
+	// Clear gate and verify Run's post-poll NextPollAt update bumps version past poll completion.
+	r.searchErr = nil
+	clk.now = clk.now.Add(10 * time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clk.stopAfter = 1
+	clk.cancel = cancel
+	ch, unsub := p.Subscribe()
+	defer unsub()
+	p.Run(ctx)
+	checkBump("Run post-poll NextPollAt")
+	if p.Snapshot().NextPollAt == nil {
+		t.Error("NextPollAt = nil after Run")
+	}
+	select {
+	case ev := <-ch:
+		if ev.Version != prev {
+			t.Errorf("subscriber event version = %d, want latest %d", ev.Version, prev)
+		}
+	default:
+		t.Error("expected subscriber event after Run")
+	}
+}
+
+func TestSubscribeCoalescesNonBlockingAndUnsubscribesCleanly(t *testing.T) {
+	p := New(Config{Runner: &fakeRunner{}, Login: "octocat", Interval: 60 * time.Second})
+	ch, unsub := p.Subscribe()
+	activeCh, activeUnsub := p.Subscribe()
+	defer activeUnsub()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.SetDrift(snapshot.Drift{Status: snapshot.DriftCurrent, PinnedVersion: "v1"})
+		p.SetDrift(snapshot.Drift{Status: snapshot.DriftChanged, PinnedVersion: "v1", LatestVersion: "v2"})
+		p.SetDrift(snapshot.Drift{Status: snapshot.DriftUnavailable, PinnedVersion: "v1"})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SetDrift blocked on slow subscriber")
+	}
+
+	latest := p.Snapshot().Version
+	select {
+	case ev := <-ch:
+		if ev.Version != latest {
+			t.Errorf("coalesced event version = %d, want latest %d", ev.Version, latest)
+		}
+	default:
+		t.Fatal("expected coalesced event on slow subscriber")
+	}
+
+	// Unsubscribe twice to confirm idempotence and ensure subsequent broadcasts do not panic or deliver.
+	unsub()
+	unsub()
+	p.SetDrift(snapshot.Drift{Status: snapshot.DriftCurrent, PinnedVersion: "v2"})
+
+	select {
+	case ev := <-ch:
+		t.Errorf("unsubscribed channel received event %+v", ev)
+	default:
+	}
+	select {
+	case ev := <-activeCh:
+		if ev.Version != p.Snapshot().Version {
+			t.Errorf("active subscriber version = %d, want %d", ev.Version, p.Snapshot().Version)
+		}
+	default:
+		t.Error("active subscriber did not receive event after sibling unsubscribed")
+	}
+}

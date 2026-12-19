@@ -124,4 +124,36 @@ func TestBuildRepoPendingHasNoNilCollections(t *testing.T) {
 	if d.State != StatePending {
 		t.Errorf("state = %q, want %q", d.State, StatePending)
 	}
+	if d.Progress != (Progress{Phase: PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", d.Progress)
+	}
+}
+
+func TestBuildRepoPassesVersionProgressAndPaused(t *testing.T) {
+	s := Snapshot{
+		State:    StateReady,
+		Version:  12,
+		Progress: Progress{Phase: PhaseReading, Done: 3, Total: 4},
+		Paused:   true,
+	}
+	d := BuildRepo("acme/api", nil, s)
+
+	if d.Version != 12 || d.Progress != s.Progress || !d.Paused {
+		t.Errorf("repo envelope metadata = %d %+v %v, want 12 %+v true", d.Version, d.Progress, d.Paused, s.Progress)
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal repo: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("unmarshal repo: %v", err)
+	}
+	if raw["version"] != float64(12) || raw["paused"] != true {
+		t.Errorf("repo JSON version/paused = %v/%v, want 12/true", raw["version"], raw["paused"])
+	}
+	prog, ok := raw["progress"].(map[string]any)
+	if !ok || prog["phase"] != PhaseReading || prog["done"] != float64(3) || prog["total"] != float64(4) {
+		t.Errorf("repo JSON progress = %v, want reading 3/4", raw["progress"])
+	}
 }

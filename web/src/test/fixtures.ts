@@ -1,6 +1,9 @@
 import type { FlowDocument, Overview, RepoDocument } from "../api/types";
 
 const envelope = {
+  version: 1,
+  progress: { phase: "idle" as const, done: 0, total: 0 },
+  paused: false,
   banner: "",
   bannerKind: "",
   nextPollAt: null,

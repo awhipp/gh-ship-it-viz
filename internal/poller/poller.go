@@ -40,6 +40,8 @@ type Poller struct {
 	rateLimitStreak int
 	// retryAt closes the shared rate-limit gate until this time. Guarded by mu.
 	retryAt time.Time
+	// subscribers receives coalesced events on each snapshot publish. Guarded by mu.
+	subscribers map[chan snapshot.Event]struct{}
 }
 
 // repoRead is one repository read in progress. Callers that share it wait on done and then read err.
@@ -67,11 +69,55 @@ func New(cfg Config) *Poller {
 	snap := snapshot.Pending{}.Snapshot()
 	snap.IntervalSeconds = int(cfg.Interval / time.Second)
 	return &Poller{
-		cfg:        cfg,
-		cache:      newFlowCache(),
-		ownerCache: discovery.NewOwnerCache(cfg.Now),
-		snap:       snap,
-		inflight:   map[string]*repoRead{},
+		cfg:         cfg,
+		cache:       newFlowCache(),
+		ownerCache:  discovery.NewOwnerCache(cfg.Now),
+		snap:        snap,
+		inflight:    map[string]*repoRead{},
+		subscribers: map[chan snapshot.Event]struct{}{},
+	}
+}
+
+// Subscribe registers a listener that receives coalesced snapshot events on each publish.
+// The returned unsubscribe function is idempotent and removes the subscriber cleanly.
+func (p *Poller) Subscribe() (<-chan snapshot.Event, func()) {
+	ch := make(chan snapshot.Event, 1)
+	p.mu.Lock()
+	if p.subscribers == nil {
+		p.subscribers = map[chan snapshot.Event]struct{}{}
+	}
+	p.subscribers[ch] = struct{}{}
+	p.mu.Unlock()
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			p.mu.Lock()
+			delete(p.subscribers, ch)
+			p.mu.Unlock()
+		})
+	}
+	return ch, unsubscribe
+}
+
+// bumpAndNotifyLocked increments the snapshot version and performs a coalescing non-blocking
+// send to every subscriber so slow clients never block polls and always see the latest version.
+// Caller holds mu.
+func (p *Poller) bumpAndNotifyLocked() {
+	p.snap.Version++
+	ev := snapshot.EventOf(p.snap)
+	for ch := range p.subscribers {
+		select {
+		case ch <- ev:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- ev:
+			default:
+			}
+		}
 	}
 }
 
@@ -87,6 +133,7 @@ func (p *Poller) SetDrift(d snapshot.Drift) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.snap.Drift = d
+	p.bumpAndNotifyLocked()
 }
 
 // Run polls until ctx is done. A single goroutine runs every poll, so polls never overlap.
@@ -100,6 +147,7 @@ func (p *Poller) Run(ctx context.Context) {
 			next = p.retryAt
 		}
 		p.snap.NextPollAt = &next
+		p.bumpAndNotifyLocked()
 		p.mu.Unlock()
 		if !p.cfg.Wait(ctx, next.Sub(p.cfg.Now())) {
 			return
@@ -140,7 +188,9 @@ func (p *Poller) refreshScope(ctx context.Context, scope func(discovery.Key) boo
 		<-r.done
 		if !isRateLimit(r.err) {
 			p.mu.Lock()
-			p.clearExpiredBannerLocked(p.cfg.Now())
+			if p.clearExpiredBannerLocked(p.cfg.Now()) {
+				p.bumpAndNotifyLocked()
+			}
 			p.mu.Unlock()
 		}
 		return true
@@ -183,7 +233,9 @@ func (p *Poller) refreshScope(ctx context.Context, scope func(discovery.Key) boo
 	}})
 	if limitErr == nil {
 		p.mu.Lock()
-		p.clearExpiredBannerLocked(p.cfg.Now())
+		if p.clearExpiredBannerLocked(p.cfg.Now()) {
+			p.bumpAndNotifyLocked()
+		}
 		p.mu.Unlock()
 	}
 	return true
@@ -222,6 +274,7 @@ func (p *Poller) poll(ctx context.Context) bool {
 			p.closeGateLocked()
 		} else {
 			p.rateLimitStreak = 0
+			p.bumpAndNotifyLocked()
 		}
 		p.mu.Unlock()
 		if isRateLimit(err) {
@@ -308,6 +361,7 @@ func (p *Poller) poll(ctx context.Context) bool {
 		}
 		p.clearExpiredBannerLocked(now)
 	}
+	p.bumpAndNotifyLocked()
 	return limitErr != nil
 }
 
@@ -482,6 +536,7 @@ func (p *Poller) publishFlowLocked(k discovery.Key) {
 		flows = append(flows, f)
 	}
 	p.snap.Flows = flows
+	p.bumpAndNotifyLocked()
 }
 
 // gateClosed reports whether the shared rate-limit gate is closed.
@@ -499,11 +554,13 @@ func (p *Poller) scopedDue(k discovery.Key, issues []discovery.Issue) bool {
 }
 
 // clearExpiredBannerLocked clears a rate-limit banner once its retry time has passed. Caller holds mu.
-func (p *Poller) clearExpiredBannerLocked(now time.Time) {
+func (p *Poller) clearExpiredBannerLocked(now time.Time) bool {
 	if p.snap.BannerKind == snapshot.BannerRateLimit && !now.Before(p.retryAt) {
 		p.snap.Banner = ""
 		p.snap.BannerKind = ""
+		return true
 	}
+	return false
 }
 
 func flowToSnapshot(k discovery.Key, res flow.Result) snapshot.Flow {

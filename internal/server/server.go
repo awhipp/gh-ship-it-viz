@@ -14,20 +14,25 @@ import (
 	"path"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 )
+
+// sseHeartbeatInterval is how long an idle event stream waits before sending a keepalive comment.
+var sseHeartbeatInterval = 25 * time.Second
 
 // Listen binds the loopback interface on a free port.
 func Listen() (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
-// Source supplies the snapshot and refreshes the flows of one repository or one flow when a request for it arrives.
+// Source supplies the snapshot, subscribes to version updates, and refreshes the flows of one repository or one flow when a request for it arrives.
 type Source interface {
 	snapshot.Source
 	RefreshRepo(ctx context.Context, repo string) bool
 	RefreshFlow(ctx context.Context, repo, slug string) bool
+	Subscribe() (<-chan snapshot.Event, func())
 }
 
 // unbuiltPage is served until the web app is built into the embedded directory.
@@ -61,6 +66,53 @@ func Handler(src Source, ui fs.FS) http.Handler {
 	})
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONWithETag(w, r, snapshot.BuildOverview(src.Snapshot()))
+	})
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		ch, unsubscribe := src.Subscribe()
+		defer unsubscribe()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+
+		initial := snapshot.EventOf(src.Snapshot())
+		if !writeSSEEvent(w, flusher, initial) {
+			return
+		}
+		lastVersion := initial.Version
+
+		timer := time.NewTimer(sseHeartbeatInterval)
+		defer timer.Stop()
+
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case ev, ok := <-ch:
+				if !ok {
+					return
+				}
+				if ev.Version == lastVersion {
+					continue
+				}
+				if !writeSSEEvent(w, flusher, ev) {
+					return
+				}
+				lastVersion = ev.Version
+				resetTimer(timer, sseHeartbeatInterval)
+			case <-timer.C:
+				if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+					return
+				}
+				flusher.Flush()
+				timer.Reset(sseHeartbeatInterval)
+			}
+		}
 	})
 	mux.HandleFunc("GET /api/repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
@@ -146,6 +198,28 @@ func isLoopbackHost(host string) bool {
 		return false
 	}
 	return host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost")
+}
+
+func writeSSEEvent(w http.ResponseWriter, flusher http.Flusher, ev snapshot.Event) bool {
+	body, err := json.Marshal(ev)
+	if err != nil {
+		return false
+	}
+	if _, err := fmt.Fprintf(w, "data: %s\n\n", body); err != nil {
+		return false
+	}
+	flusher.Flush()
+	return true
+}
+
+func resetTimer(t *time.Timer, d time.Duration) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	t.Reset(d)
 }
 
 func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
