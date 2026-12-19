@@ -160,6 +160,7 @@ func TestRefreshRepoReadsOnlyItsOwnFlows(t *testing.T) {
 	if !p.RefreshRepo(context.Background(), "acme/api") {
 		t.Fatal("RefreshRepo(acme/api) = false, want true")
 	}
+	p.wg.Wait()
 	if rl.count("acme/api") != 1 {
 		t.Errorf("acme/api reads = %d, want 1", rl.count("acme/api"))
 	}
@@ -173,12 +174,14 @@ func TestRefreshRepoReadsOnlyFlowsOlderThanSixtySeconds(t *testing.T) {
 
 	clk.now = clk.now.Add(30 * time.Second)
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 	if n := rl.total(); n != 0 {
 		t.Errorf("reads at 30s = %d, want 0 for a fresh cache entry", n)
 	}
 
 	clk.now = clk.now.Add(31 * time.Second)
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("reads at 61s = %d, want 1 once the entry is older than 60s", n)
 	}
@@ -191,6 +194,7 @@ func TestRefreshRepoPublishesReadErrorToSnapshot(t *testing.T) {
 	fr.flowErr = errors.New("gh api graphql: boom")
 
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 
 	for _, f := range p.Snapshot().Flows {
 		if f.Key == "acme/api/flow-a" && !strings.Contains(f.ReadError, "boom") {
@@ -218,6 +222,7 @@ func TestConcurrentRepoRequestsShareOneReadPerRepo(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(rl.gate)
 	wg.Wait()
+	p.wg.Wait()
 
 	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("acme/api reads = %d, want 1 for two concurrent repo requests", n)
@@ -246,6 +251,7 @@ func TestBackgroundPollAndRepoRequestShareOneRead(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(rl.gate)
 	wg.Wait()
+	p.wg.Wait()
 
 	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("acme/api reads = %d, want 1 for an overlapping poll and repo request", n)
@@ -274,6 +280,7 @@ func TestBackgroundPollAndFlowRequestShareOneRead(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(rl.gate)
 	wg.Wait()
+	p.wg.Wait()
 
 	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("acme/api reads = %d, want 1 for an overlapping poll and flow request", n)
@@ -299,6 +306,7 @@ func TestConcurrentFlowRequestsShareOneRead(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(rl.gate)
 	wg.Wait()
+	p.wg.Wait()
 
 	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("acme/api reads = %d, want 1 for two concurrent flow requests", n)
@@ -313,6 +321,7 @@ func TestRepoRateLimitClosesSharedGateUntilRetry(t *testing.T) {
 	fr.flowErr = errors.New("gh api graphql: API rate limit exceeded")
 
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 
 	got := p.Snapshot()
 	wantRetry := t0.Add(10*time.Minute + time.Second)
@@ -326,6 +335,7 @@ func TestRepoRateLimitClosesSharedGateUntilRetry(t *testing.T) {
 	p.poll(context.Background())
 	p.RefreshRepo(context.Background(), "octocat")
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 	if n := rl.allCalls(); n != 0 {
 		t.Errorf("gh calls during the closed gate = %d, want 0", n)
 	}
@@ -347,11 +357,7 @@ func TestRateLimitStatusCallStartsNoRead(t *testing.T) {
 	rl.statusHold = hold
 	rl.statusStarted = make(chan struct{}, 1)
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		p.RefreshRepo(context.Background(), "acme/api")
-	}()
+	p.RefreshRepo(context.Background(), "acme/api")
 	<-rl.statusStarted
 	before := rl.allCalls()
 
@@ -361,7 +367,7 @@ func TestRateLimitStatusCallStartsNoRead(t *testing.T) {
 		t.Errorf("gh calls started while the rate_limit status call ran = %d, want 0", n)
 	}
 	close(hold)
-	<-done
+	p.wg.Wait()
 }
 
 func TestReadCycleAfterRetryClearsRateLimitBannerOnly(t *testing.T) {
@@ -371,10 +377,12 @@ func TestReadCycleAfterRetryClearsRateLimitBannerOnly(t *testing.T) {
 	fr.flowErrRepo = "acme/api"
 	fr.flowErr = errors.New("gh api graphql: API rate limit exceeded")
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 
 	fr.flowErr = nil
 	clk.now = t0.Add(10*time.Minute + time.Second)
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 
 	if got := p.Snapshot(); got.Banner != "" || got.BannerKind != "" {
 		t.Errorf("banner = %q kind %q, want the rate-limit banner cleared", got.Banner, got.BannerKind)
@@ -390,6 +398,7 @@ func TestReadCycleLeavesDiscoveryErrorBannerUnchanged(t *testing.T) {
 
 	clk.now = clk.now.Add(61 * time.Second)
 	p.RefreshRepo(context.Background(), "acme/api")
+	p.wg.Wait()
 
 	if got := p.Snapshot(); got.Banner != banner || got.BannerKind != "" {
 		t.Errorf("banner = %q kind %q, want the discovery error %q kept", got.Banner, got.BannerKind, banner)
@@ -411,6 +420,7 @@ func TestRefreshRepoSkipsSettledFlowWithUnchangedDiscovery(t *testing.T) {
 	}
 
 	p.RefreshRepo(context.Background(), "octocat/tools")
+	p.wg.Wait()
 	if n := rl.count("octocat/tools"); n != 0 {
 		t.Errorf("settled repo reads = %d, want 0 while discovery is unchanged", n)
 	}
@@ -435,6 +445,7 @@ func TestRefreshFlowReadsOnlyItsOwnRepo(t *testing.T) {
 	if !p.RefreshFlow(context.Background(), "acme/api", "flow-a") {
 		t.Fatal("RefreshFlow(acme/api, flow-a) = false, want true")
 	}
+	p.wg.Wait()
 	if n := rl.total(); n != 1 {
 		t.Errorf("repo reads = %d, want 1", n)
 	}
@@ -448,12 +459,14 @@ func TestRefreshFlowReadsOnlyFlowsOlderThanSixtySeconds(t *testing.T) {
 
 	clk.now = clk.now.Add(30 * time.Second)
 	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	p.wg.Wait()
 	if n := rl.total(); n != 0 {
 		t.Errorf("reads at 30s = %d, want 0 for a fresh cache entry", n)
 	}
 
 	clk.now = clk.now.Add(31 * time.Second)
 	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	p.wg.Wait()
 	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("reads at 61s = %d, want 1 once the entry is older than 60s", n)
 	}
@@ -466,6 +479,7 @@ func TestRefreshFlowPublishesReadErrorToSnapshot(t *testing.T) {
 	fr.flowErr = errors.New("gh api graphql: boom")
 
 	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	p.wg.Wait()
 
 	for _, f := range p.Snapshot().Flows {
 		if f.Key == "acme/api/flow-a" && !strings.Contains(f.ReadError, "boom") {
@@ -495,6 +509,7 @@ func TestFlowRequestAndRepoRequestShareOneRead(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(rl.gate)
 	wg.Wait()
+	p.wg.Wait()
 
 	if n := rl.count("acme/api"); n != 1 {
 		t.Errorf("acme/api reads = %d, want 1 for an overlapping flow and repo request", n)
@@ -509,6 +524,7 @@ func TestRefreshFlowMakesNoCallWhileGateIsClosed(t *testing.T) {
 	p.mu.Unlock()
 
 	p.RefreshFlow(context.Background(), "acme/api", "flow-a")
+	p.wg.Wait()
 	if n := rl.allCalls(); n != 0 {
 		t.Errorf("gh calls while the gate is closed = %d, want 0", n)
 	}
@@ -608,6 +624,7 @@ func TestRefreshFlowUpdatesNonSettledSiblingAndSkipsUnchangedSettled(t *testing.
 	if !p.RefreshFlow(context.Background(), "acme/app", "alpha") {
 		t.Fatal("RefreshFlow(acme/app, alpha) = false, want true")
 	}
+	p.wg.Wait()
 
 	r.mu.Lock()
 	phase1Calls := r.phase1Calls
@@ -641,5 +658,233 @@ func TestRefreshFlowUpdatesNonSettledSiblingAndSkipsUnchangedSettled(t *testing.
 	doneAfter := findFlow(t, snap, "acme/app/done")
 	if doneAfter.SpecStateReason != "COMPLETED" {
 		t.Errorf("settled done specStateReason = %q, want preserved %q", doneAfter.SpecStateReason, "COMPLETED")
+	}
+}
+
+func TestRefreshRepoReturnsImmediatelyAndFlipsRefreshingWithVersionBumps(t *testing.T) {
+	p, rl, clk, _ := newRepoFixture(t)
+	clk.now = clk.now.Add(61 * time.Second)
+	rl.holdRepo = "acme/api"
+	rl.started = make(chan struct{}, 1)
+	rl.gate = make(chan struct{})
+
+	events, unsub := p.Subscribe()
+	defer unsub()
+	beforeSnap := p.Snapshot()
+	beforeVer := beforeSnap.Version
+
+	start := time.Now()
+	if !p.RefreshRepo(context.Background(), "acme/api") {
+		t.Fatal("RefreshRepo(acme/api) = false, want true")
+	}
+	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+		t.Fatalf("RefreshRepo blocked for %v, want immediate return", elapsed)
+	}
+
+	var startEv snapshot.Event
+	select {
+	case startEv = <-events:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for refreshing-start event")
+	}
+	if startEv.Version <= beforeVer {
+		t.Fatalf("start event version = %d, want > %d", startEv.Version, beforeVer)
+	}
+	startedSnap := p.Snapshot()
+	if f := findFlow(t, startedSnap, "acme/api/flow-a"); !f.Refreshing {
+		t.Errorf("acme/api/flow-a refreshing = false while read is in flight, want true")
+	}
+	if f := findFlow(t, startedSnap, "octocat/tools/flow-b"); f.Refreshing {
+		t.Errorf("octocat/tools/flow-b refreshing = true, want false for unrelated repo")
+	}
+	// Earlier snapshot slice must remain untouched by setRepoRefreshingLocked.
+	if f := findFlow(t, beforeSnap, "acme/api/flow-a"); f.Refreshing {
+		t.Errorf("previous snapshot flow-a was mutated to refreshing=true")
+	}
+
+	<-rl.started
+	close(rl.gate)
+	p.wg.Wait()
+
+	var endEv snapshot.Event
+	select {
+	case endEv = <-events:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for refreshing-end event")
+	}
+	if endEv.Version <= startEv.Version {
+		t.Fatalf("end event version = %d, want > %d", endEv.Version, startEv.Version)
+	}
+	if f := findFlow(t, p.Snapshot(), "acme/api/flow-a"); f.Refreshing {
+		t.Errorf("acme/api/flow-a refreshing = true after batch finished, want false")
+	}
+}
+
+func TestRefreshRepoClearsRefreshingOnErrorRateLimitAndShutdown(t *testing.T) {
+	t.Run("non-rate-limit error", func(t *testing.T) {
+		p, _, clk, fr := newRepoFixture(t)
+		events, unsub := p.Subscribe()
+		defer unsub()
+
+		clk.now = clk.now.Add(61 * time.Second)
+		fr.flowErrRepo = "acme/api"
+		fr.flowErr = errors.New("gh api graphql: boom")
+		before := p.Snapshot().Version
+
+		p.RefreshRepo(context.Background(), "acme/api")
+		startVer := (<-events).Version
+		if startVer <= before {
+			t.Fatalf("start version = %d, want > %d", startVer, before)
+		}
+		p.wg.Wait()
+		endSnap := p.Snapshot()
+		if endSnap.Version <= startVer {
+			t.Errorf("end version = %d, want > %d", endSnap.Version, startVer)
+		}
+		if f := findFlow(t, endSnap, "acme/api/flow-a"); f.Refreshing {
+			t.Errorf("flow-a refreshing = true after error, want false")
+		}
+	})
+
+	t.Run("rate-limit error", func(t *testing.T) {
+		p, _, clk, fr := newRepoFixture(t)
+		events, unsub := p.Subscribe()
+		defer unsub()
+
+		fr.rateLimitJSON = fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d}}}`, t0.Add(10*time.Minute).Unix())
+		clk.now = clk.now.Add(61 * time.Second)
+		fr.flowErrRepo = "acme/api"
+		fr.flowErr = errors.New("gh api graphql: API rate limit exceeded")
+		before := p.Snapshot().Version
+
+		p.RefreshRepo(context.Background(), "acme/api")
+		startVer := (<-events).Version
+		if startVer <= before {
+			t.Fatalf("start version = %d, want > %d", startVer, before)
+		}
+		p.wg.Wait()
+		endSnap := p.Snapshot()
+		if endSnap.Version <= startVer {
+			t.Errorf("end version = %d, want > %d", endSnap.Version, startVer)
+		}
+		if f := findFlow(t, endSnap, "acme/api/flow-a"); f.Refreshing {
+			t.Errorf("flow-a refreshing = true after rate-limit error, want false")
+		}
+	})
+
+	t.Run("Run cancel waits and rejects subsequent reads", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		fr := &fakeRunner{clock: clk}
+		rl := newReadLogRunner(fr)
+		inWait := make(chan struct{})
+		p := New(Config{
+			Runner:   rl,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, _ time.Duration) bool {
+				close(inWait)
+				<-ctx.Done()
+				return false
+			},
+		})
+		runCtx, cancelRun := context.WithCancel(context.Background())
+		runDone := make(chan struct{})
+		go func() {
+			defer close(runDone)
+			p.Run(runCtx)
+		}()
+		<-inWait
+
+		rl.reset()
+		rl.holdRepo = "acme/api"
+		rl.started = make(chan struct{}, 1)
+		rl.gate = make(chan struct{})
+		clk.now = clk.now.Add(61 * time.Second)
+
+		before := p.Snapshot().Version
+		if !p.RefreshRepo(context.Background(), "acme/api") {
+			t.Fatal("RefreshRepo(acme/api) = false, want true")
+		}
+		<-rl.started
+		startVer := p.Snapshot().Version
+		if startVer <= before {
+			t.Fatalf("start version = %d, want > %d", startVer, before)
+		}
+		if f := findFlow(t, p.Snapshot(), "acme/api/flow-a"); !f.Refreshing {
+			t.Fatalf("flow-a refreshing = false while read is held, want true")
+		}
+
+		// Cancel Run while read is still held; Run must wait for the background read to finish.
+		cancelRun()
+		select {
+		case <-runDone:
+			t.Fatal("Run exited before active background scoped read finished")
+		case <-time.After(15 * time.Millisecond):
+		}
+
+		close(rl.gate)
+		select {
+		case <-runDone:
+		case <-time.After(time.Second):
+			t.Fatal("Run did not exit after releasing held background read")
+		}
+
+		endSnap := p.Snapshot()
+		if endSnap.Version <= startVer {
+			t.Errorf("end version = %d, want > %d after canceled read", endSnap.Version, startVer)
+		}
+		if f := findFlow(t, endSnap, "acme/api/flow-a"); f.Refreshing {
+			t.Errorf("flow-a refreshing = true after canceled read, want false")
+		}
+
+		// Calling RefreshRepo/RefreshFlow after shutdown must not panic or issue calls.
+		rl.reset()
+		clk.now = clk.now.Add(61 * time.Second)
+		if !p.RefreshRepo(context.Background(), "acme/api") {
+			t.Errorf("RefreshRepo after shutdown = false, want true for known repo")
+		}
+		if !p.RefreshFlow(context.Background(), "acme/api", "flow-a") {
+			t.Errorf("RefreshFlow after shutdown = false, want true for known flow")
+		}
+		if n := rl.allCalls(); n != 0 {
+			t.Errorf("gh calls after shutdown = %d, want 0", n)
+		}
+	})
+}
+
+func TestPollPreservesRefreshingForConcurrentUnselectedRepoRead(t *testing.T) {
+	p, rl, clk, fr := newRepoFixture(t)
+	fr.probeChanged = false
+	clk.now = clk.now.Add(61 * time.Second)
+	rl.holdRepo = "acme/api"
+	rl.started = make(chan struct{}, 1)
+	rl.gate = make(chan struct{})
+
+	if !p.RefreshRepo(context.Background(), "acme/api") {
+		t.Fatal("RefreshRepo(acme/api) = false, want true")
+	}
+	<-rl.started
+	if f := findFlow(t, p.Snapshot(), "acme/api/flow-a"); !f.Refreshing {
+		t.Fatalf("flow-a refreshing = false before poll, want true")
+	}
+
+	// poll probes acme/api, sees unchanged, skips it in readRepos, and publishes its final snapshot.
+	p.poll(context.Background())
+
+	afterPoll := p.Snapshot()
+	if f := findFlow(t, afterPoll, "acme/api/flow-a"); !f.Refreshing {
+		t.Errorf("flow-a refreshing = false after poll skipped unselected inflight repo, want true")
+	}
+
+	close(rl.gate)
+	p.wg.Wait()
+
+	afterDone := p.Snapshot()
+	if afterDone.Version <= afterPoll.Version {
+		t.Errorf("end version = %d, want > %d after background read finished", afterDone.Version, afterPoll.Version)
+	}
+	if f := findFlow(t, afterDone, "acme/api/flow-a"); f.Refreshing {
+		t.Errorf("flow-a refreshing = true after background read finished, want false")
 	}
 }

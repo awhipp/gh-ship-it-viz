@@ -20,7 +20,31 @@ export interface Drift {
   latestVersion?: string;
 }
 
+export type ProgressPhase = "owners" | "discovery" | "reading" | "idle";
+
+export interface Progress {
+  phase: ProgressPhase;
+  done: number;
+  total: number;
+}
+
+export interface SnapshotEvent {
+  version: number;
+  progress: Progress;
+  pollCompletedAt: string | null;
+  nextPollAt: string | null;
+  banner: string;
+  bannerKind: string;
+  paused: boolean;
+}
+
 export interface Envelope {
+  version: number;
+  progress: Progress;
+  paused: boolean;
+  source: "cache" | "live";
+  cachedAt: string | null;
+  pollCompletedAt: string | null;
   banner: string;
   bannerKind: string;
   nextPollAt: string | null;
@@ -31,7 +55,6 @@ export interface Envelope {
 export interface Overview extends Envelope {
   state: "pending" | "ready";
   intervalSeconds: number;
-  pollCompletedAt: string | null;
   owners: string[];
   totals: Totals;
   repositories: RepoSummary[];
@@ -41,6 +64,7 @@ export interface FlowCard {
   slug: string;
   badges: { text: string }[];
   readError: string;
+  refreshing: boolean;
 }
 
 export interface StageGroup {
@@ -106,6 +130,7 @@ export interface FlowDocument extends Envelope {
   stage: string | null;
   badges: { text: string }[];
   readError: string;
+  refreshing: boolean;
   totals: FlowTotals;
   graph: Graph;
   issues: Issue[];

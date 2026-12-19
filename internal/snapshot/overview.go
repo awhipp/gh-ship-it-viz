@@ -7,8 +7,22 @@ import (
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
 
+// loadingStage keys unread placeholder flows before their first read finishes.
+const loadingStage = "Loading"
+
 // unknownStage keys active flows that have no derived stage.
 const unknownStage = "Unknown"
+
+func isUnreadPlaceholder(f Flow) bool {
+	return f.Stage == nil && f.ReadError == "" && f.Unread
+}
+
+func groupStageName(f Flow) string {
+	if isUnreadPlaceholder(f) {
+		return loadingStage
+	}
+	return stageName(f.Stage)
+}
 
 // Counts are the flow and ticket statistics shared by the totals and each repository summary.
 type Counts struct {
@@ -33,7 +47,12 @@ type Totals struct {
 
 // Envelope holds the poll status, banners, and drift that every document carries.
 type Envelope struct {
+	Version         int        `json:"version"`
+	Progress        Progress   `json:"progress"`
+	Paused          bool       `json:"paused"`
 	State           string     `json:"state"`
+	Source          string     `json:"source"`
+	CachedAt        *time.Time `json:"cachedAt"`
 	PollCompletedAt *time.Time `json:"pollCompletedAt"`
 	NextPollAt      *time.Time `json:"nextPollAt"`
 	IntervalSeconds int        `json:"intervalSeconds"`
@@ -46,7 +65,12 @@ type Envelope struct {
 
 func envelopeOf(s Snapshot) Envelope {
 	return Envelope{
+		Version:         s.Version,
+		Progress:        s.Progress,
+		Paused:          s.Paused,
 		State:           s.State,
+		Source:          s.Source,
+		CachedAt:        s.CachedAt,
 		PollCompletedAt: s.PollCompletedAt,
 		NextPollAt:      s.NextPollAt,
 		IntervalSeconds: s.IntervalSeconds,
@@ -93,10 +117,7 @@ func newCounts() Counts {
 
 // add folds one flow into the counts. A flow without ticket counts adds no tickets.
 func (c *Counts) add(f Flow) {
-	name := unknownStage
-	if f.Stage != nil {
-		name = *f.Stage
-	}
+	name := groupStageName(f)
 	if f.Stage == nil || *f.Stage != stage.MergedClosed {
 		c.ActiveFlows++
 		c.FlowsByStage[name]++

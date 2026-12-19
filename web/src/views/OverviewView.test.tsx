@@ -80,7 +80,7 @@ describe("OverviewView", () => {
     renderView(client);
 
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/overview", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/api/overview");
   });
 
   it("does not re-render unchanged repository rows when another field of the overview changes", async () => {
@@ -215,5 +215,109 @@ describe("OverviewView", () => {
     expect(notice).toHaveTextContent("/api/overview returned 500");
     expect(notice).toHaveAttribute("data-variant", "warning");
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
+  });
+
+  it("renders cold-start steps and determinate progress bar while pending and reading before first poll completes", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            state: "pending",
+            pollCompletedAt: null,
+            progress: { phase: "discovery", done: 0, total: 0 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            state: "ready",
+            pollCompletedAt: null,
+            progress: { phase: "reading", done: 2, total: 5 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            state: "ready",
+            pollCompletedAt: "2026-12-18T10:00:05Z",
+            progress: { phase: "idle", done: 0, total: 0 },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+
+    await waitFor(() => {
+      expect(screen.getByText("owners")).toBeInTheDocument();
+      expect(screen.getByText("discovery").closest("li")).toHaveAttribute("data-status", "active");
+    });
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+
+    expect(await screen.findByText("reading 2 / 5")).toBeInTheDocument();
+    const bar = screen.getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "2");
+    expect(bar).toHaveAttribute("aria-valuemax", "5");
+    expect(screen.getByText("acme/widgets")).toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows cached age pill on warm start and removes it once source becomes live", async () => {
+    const twoHoursAgo = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            source: "cache",
+            cachedAt: twoHoursAgo,
+            progress: { phase: "reading", done: 1, total: 3 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            source: "cache",
+            cachedAt: twoHoursAgo,
+            progress: { phase: "idle", done: 0, total: 0 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            source: "live",
+            cachedAt: null,
+            progress: { phase: "idle", done: 0, total: 0 },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+
+    expect(await screen.findByText("Showing data from 2h ago · refreshing")).toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+    expect(await screen.findByText("Showing data from 2h ago")).toBeInTheDocument();
+    expect(screen.queryByText(/· refreshing/)).not.toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Showing data from/)).not.toBeInTheDocument();
+    });
   });
 });

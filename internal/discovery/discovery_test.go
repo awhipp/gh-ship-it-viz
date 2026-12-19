@@ -185,6 +185,56 @@ func TestNewOwnerCacheDefaultsNilClock(t *testing.T) {
 	}
 }
 
+func TestOwnerCacheSeedReusesMatchingLoginRespectsExpiryAndMissesDifferentLogin(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	cache := NewOwnerCache(func() time.Time { return now })
+	runner := &fakeRunner{}
+
+	// Seeding empty owners is ignored.
+	cache.Seed("octocat", nil, now)
+	if _, err := cache.Get(context.Background(), runner, "octocat"); err != nil {
+		t.Fatalf("Get after empty Seed: %v", err)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("calls after empty Seed = %d, want 1", len(runner.calls))
+	}
+
+	seeded := []string{"octocat", "seeded-org"}
+	cache.Seed("octocat", seeded, now)
+	// Mutating the caller's slice must not mutate the cache.
+	seeded[1] = "mutated"
+
+	now = now.Add(orgCacheTTL - time.Second)
+	got, err := cache.Get(context.Background(), runner, "octocat")
+	if err != nil {
+		t.Fatalf("Get from seeded cache: %v", err)
+	}
+	if want := []string{"octocat", "seeded-org"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("seeded owners = %q, want %q", got, want)
+	}
+	if len(runner.calls) != 1 {
+		t.Fatalf("calls for matching seeded login = %d, want 1", len(runner.calls))
+	}
+
+	// Different login misses the seeded cache.
+	if _, err := cache.Get(context.Background(), runner, "hubot"); err != nil {
+		t.Fatalf("Get for different login: %v", err)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("calls after login mismatch = %d, want 2", len(runner.calls))
+	}
+
+	// Re-seed and verify TTL expiry triggers a fresh lookup.
+	cache.Seed("octocat", []string{"octocat", "seeded-org"}, now)
+	now = now.Add(orgCacheTTL)
+	if _, err := cache.Get(context.Background(), runner, "octocat"); err != nil {
+		t.Fatalf("Get after seeded TTL expiry: %v", err)
+	}
+	if len(runner.calls) != 3 {
+		t.Fatalf("calls after seeded TTL expiry = %d, want 3", len(runner.calls))
+	}
+}
+
 func TestDiscoverEmptyOwnersMakesNoCalls(t *testing.T) {
 	runner := &fakeRunner{}
 

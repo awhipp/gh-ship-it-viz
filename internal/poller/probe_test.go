@@ -458,6 +458,8 @@ type probePollerRunner struct {
 	flowCalls      int
 	probedRepos    []string
 	readRepos      []string
+	holdIssues     chan struct{}
+	issuesStarted  chan struct{}
 }
 
 func newProbePollerRunner(clk *fakeClock) *probePollerRunner {
@@ -531,7 +533,18 @@ func (r *probePollerRunner) Run(_ context.Context, args ...string) (ghrunner.Res
 		if r.clock != nil && r.readCost > 0 {
 			r.clock.now = r.clock.now.Add(r.readCost)
 		}
+		hold := r.holdIssues
+		started := r.issuesStarted
 		r.mu.Unlock()
+		if hold != nil {
+			if started != nil {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+			}
+			<-hold
+		}
 		return respondIssuesBatch(aliases, func(repo string) ([]byte, *ghrunner.GraphQLError, error) {
 			r.mu.Lock()
 			f := r.flows[repo]
@@ -661,6 +674,7 @@ func TestPollerCommitsRepoLastReadStartTimestampOnlyOnSuccess(t *testing.T) {
 	r.resetCounts()
 	clk.now = start.Add(62 * time.Second)
 	p.RefreshRepo(context.Background(), "acme/active")
+	p.wg.Wait()
 	if r.flowCalls != 0 {
 		t.Fatalf("flowCalls at start+62s (age=37s) = %d, want 0", r.flowCalls)
 	}
@@ -670,6 +684,7 @@ func TestPollerCommitsRepoLastReadStartTimestampOnlyOnSuccess(t *testing.T) {
 	clk.now = start.Add(25*time.Second + 61*time.Second)
 	r.flows["acme/active"] = flowFixture{err: errors.New("boom")}
 	p.RefreshRepo(context.Background(), "acme/active")
+	p.wg.Wait()
 	if r.flowCalls != 1 {
 		t.Fatalf("failed RefreshRepo flowCalls = %d, want 1", r.flowCalls)
 	}
@@ -683,6 +698,7 @@ func TestPollerCommitsRepoLastReadStartTimestampOnlyOnSuccess(t *testing.T) {
 	wantRepoStart := clk.now.UTC().Truncate(time.Second)
 	r.flows["acme/active"] = flowFixture{issues: cacheIssuesUnsettledJSON, prs: cachePRsOpenJSON}
 	p.RefreshRepo(context.Background(), "acme/active")
+	p.wg.Wait()
 	if r.flowCalls != 1 {
 		t.Fatalf("RefreshRepo flowCalls = %d, want 1", r.flowCalls)
 	}
@@ -695,6 +711,7 @@ func TestPollerCommitsRepoLastReadStartTimestampOnlyOnSuccess(t *testing.T) {
 	clk.now = clk.now.Add(61 * time.Second)
 	wantFlowStart := clk.now.UTC().Truncate(time.Second)
 	p.RefreshFlow(context.Background(), "acme/active", "beta")
+	p.wg.Wait()
 	if r.flowCalls != 1 {
 		t.Fatalf("RefreshFlow flowCalls = %d, want 1", r.flowCalls)
 	}
@@ -706,6 +723,7 @@ func TestPollerCommitsRepoLastReadStartTimestampOnlyOnSuccess(t *testing.T) {
 	clk.now = clk.now.Add(61 * time.Second)
 	r.flows["acme/active"] = flowFixture{err: errors.New("still broken")}
 	p.RefreshFlow(context.Background(), "acme/active", "beta")
+	p.wg.Wait()
 	if r.flowCalls != 1 {
 		t.Fatalf("failed RefreshFlow flowCalls = %d, want 1", r.flowCalls)
 	}
@@ -713,18 +731,49 @@ func TestPollerCommitsRepoLastReadStartTimestampOnlyOnSuccess(t *testing.T) {
 		t.Errorf("repoLastRead after failed RefreshFlow = (%v, %v), want preserved %v", got, ok, wantFlowStart)
 	}
 
-	// Canceled context must not commit repoLastRead even if runner returned nil error.
-	r.resetCounts()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	clk.now = clk.now.Add(61 * time.Second)
+	// Canceled Run context must not commit repoLastRead even if runner returned nil error.
+	inWait := make(chan struct{})
+	runDone := make(chan struct{})
+	p2 := New(Config{
+		Runner:   r,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clk.Now,
+		Wait: func(ctx context.Context, _ time.Duration) bool {
+			close(inWait)
+			<-ctx.Done()
+			return false
+		},
+	})
+	r.mu.Lock()
 	r.flows["acme/active"] = flowFixture{issues: cacheIssuesUnsettledJSON, prs: cachePRsOpenJSON}
-	p.RefreshFlow(ctx, "acme/active", "beta")
+	r.mu.Unlock()
+	runCtx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer close(runDone)
+		p2.Run(runCtx)
+	}()
+	<-inWait
+	afterPollStart, ok := p2.cache.repoLastReadAt("acme/active")
+	if !ok {
+		t.Fatal("expected repoLastRead after initial Run poll")
+	}
+	r.resetCounts()
+	r.mu.Lock()
+	r.holdIssues = make(chan struct{})
+	r.issuesStarted = make(chan struct{}, 1)
+	r.mu.Unlock()
+	clk.now = clk.now.Add(25*time.Second + 61*time.Second)
+	p2.RefreshFlow(context.Background(), "acme/active", "beta")
+	<-r.issuesStarted
+	cancel()
+	close(r.holdIssues)
+	<-runDone
 	if r.flowCalls != 1 {
 		t.Fatalf("canceled RefreshFlow flowCalls = %d, want 1", r.flowCalls)
 	}
-	if got, ok := p.cache.repoLastReadAt("acme/active"); !ok || !got.Equal(wantFlowStart) {
-		t.Errorf("repoLastRead with canceled ctx = (%v, %v), want preserved %v", got, ok, wantFlowStart)
+	if got, ok := p2.cache.repoLastReadAt("acme/active"); !ok || !got.Equal(afterPollStart) {
+		t.Errorf("repoLastRead with canceled Run ctx = (%v, %v), want preserved %v", got, ok, afterPollStart)
 	}
 }
 

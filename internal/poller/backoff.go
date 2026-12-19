@@ -72,6 +72,7 @@ func (p *Poller) closeGateLocked() {
 func (p *Poller) setRetryLocked(at time.Time) {
 	p.retryAt = at
 	p.snap.NextPollAt = &at
+	p.bumpAndNotifyLocked()
 }
 
 // nextAfterRateLimit replaces the doubled wait with the rate-limit reset when GitHub reports an

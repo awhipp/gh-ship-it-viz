@@ -13,8 +13,9 @@ import (
 
 const (
 	repoIssuePageSize = 100
-	maxRepoAliases    = 20
-	maxDetailAliases  = 50
+	// MaxRepoAliases is the maximum number of repositories queried per aliased GraphQL batch.
+	MaxRepoAliases   = 20
+	maxDetailAliases = 50
 )
 
 var shipItLabels = []string{
@@ -231,8 +232,8 @@ func runIssuesPhase(ctx context.Context, runner ghrunner.Runner, repos []*repoSt
 	pending := repos
 	for len(pending) > 0 {
 		var next []*repoState
-		for start := 0; start < len(pending); start += maxRepoAliases {
-			end := min(start+maxRepoAliases, len(pending))
+		for start := 0; start < len(pending); start += MaxRepoAliases {
+			end := min(start+MaxRepoAliases, len(pending))
 			chunk := pending[start:end]
 			args, aliasToRepo := buildIssuesArgs(chunk)
 			raw, aliasErrs, err := runGraphQLBatch(ctx, runner, args, aliasToRepo)

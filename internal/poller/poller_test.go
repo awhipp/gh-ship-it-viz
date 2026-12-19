@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awhipp/gh-ship-it-viz/internal/discovery"
 	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
@@ -805,8 +806,16 @@ func TestPollStopsSubsequentBatchChunkAfterRateLimit(t *testing.T) {
 	if !p.gateClosed() {
 		t.Error("gateClosed() = false, want shared gate closed")
 	}
-	if len(got.Flows) != 0 {
-		t.Errorf("flows = %+v, want unread flows omitted after aborted chunk 1", got.Flows)
+	if len(got.Flows) != 25 {
+		t.Fatalf("flows len = %d, want 25 retained unread placeholders after aborted chunk 1", len(got.Flows))
+	}
+	for _, f := range got.Flows {
+		if f.Stage != nil || f.ReadError != "" || !f.Unread || f.Refreshing {
+			t.Errorf("flow %s = (stage=%v readError=%q unread=%v refreshing=%v), want (nil, \"\", true, false)", f.Key, f.Stage, f.ReadError, f.Unread, f.Refreshing)
+		}
+	}
+	if got.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", got.Progress)
 	}
 }
 
@@ -846,8 +855,16 @@ func TestPollRateLimitOmitsUnreadFlow(t *testing.T) {
 	}
 
 	got := p.Snapshot()
-	if len(got.Flows) != 0 {
-		t.Errorf("flows = %+v, want all flows in aborted chunk omitted", got.Flows)
+	if len(got.Flows) != 2 {
+		t.Fatalf("flows len = %d, want 2 retained unread placeholders in aborted chunk", len(got.Flows))
+	}
+	for _, f := range got.Flows {
+		if f.Stage != nil || f.ReadError != "" || !f.Unread || f.Refreshing {
+			t.Errorf("flow %s = (stage=%v readError=%q unread=%v refreshing=%v), want (nil, \"\", true, false)", f.Key, f.Stage, f.ReadError, f.Unread, f.Refreshing)
+		}
+	}
+	if got.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", got.Progress)
 	}
 	if got.BannerKind != snapshot.BannerRateLimit {
 		t.Errorf("bannerKind = %q, want %q", got.BannerKind, snapshot.BannerRateLimit)
@@ -989,5 +1006,1334 @@ func TestDiscoveryGraphQLRateLimitClosesGateAndSetsBanner(t *testing.T) {
 	}
 	if !p.gateClosed() {
 		t.Error("gateClosed() = false, want shared gate closed")
+	}
+}
+
+func TestVersionMonotonicAcrossPublishSites(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	r := &fakeRunner{clock: clk}
+	p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Fatalf("initial progress = %+v, want idle 0/0", got)
+	}
+
+	prev := p.Snapshot().Version
+	checkBump := func(label string) int {
+		t.Helper()
+		got := p.Snapshot().Version
+		if got <= prev {
+			t.Fatalf("%s: version = %d, want > %d", label, got, prev)
+		}
+		prev = got
+		return got
+	}
+
+	p.SetDrift(snapshot.Drift{Status: snapshot.DriftCurrent, PinnedVersion: "v1"})
+	checkBump("SetDrift")
+
+	p.poll(context.Background())
+	checkBump("poll completion")
+
+	if len(p.found.Keys) == 0 {
+		t.Fatal("expected discovered keys after poll")
+	}
+	p.mu.Lock()
+	p.publishFlowLocked(p.found.Keys[0])
+	p.mu.Unlock()
+	checkBump("publishFlowLocked")
+
+	r.searchErr = errors.New("boom")
+	p.poll(context.Background())
+	checkBump("poll error")
+
+	r.searchErr = errors.New("gh api graphql: HTTP 429")
+	r.rateLimitJSON = fmt.Sprintf(`{"resources":{"graphql":{"remaining":0,"reset":%d}}}`, clk.now.Add(5*time.Minute).Unix())
+	p.poll(context.Background())
+	checkBump("rate-limit backoff")
+
+	// Clear gate and verify Run's post-poll NextPollAt update bumps version past poll completion.
+	r.searchErr = nil
+	clk.now = clk.now.Add(10 * time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clk.stopAfter = 1
+	clk.cancel = cancel
+	ch, unsub := p.Subscribe()
+	defer unsub()
+	p.Run(ctx)
+	checkBump("Run post-poll NextPollAt")
+	if p.Snapshot().NextPollAt == nil {
+		t.Error("NextPollAt = nil after Run")
+	}
+	select {
+	case ev := <-ch:
+		if ev.Version != prev {
+			t.Errorf("subscriber event version = %d, want latest %d", ev.Version, prev)
+		}
+	default:
+		t.Error("expected subscriber event after Run")
+	}
+}
+
+func TestSubscribeCoalescesNonBlockingAndUnsubscribesCleanly(t *testing.T) {
+	p := New(Config{Runner: &fakeRunner{}, Login: "octocat", Interval: 60 * time.Second})
+	ch, unsub := p.Subscribe()
+	activeCh, activeUnsub := p.Subscribe()
+	defer activeUnsub()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.SetDrift(snapshot.Drift{Status: snapshot.DriftCurrent, PinnedVersion: "v1"})
+		p.SetDrift(snapshot.Drift{Status: snapshot.DriftChanged, PinnedVersion: "v1", LatestVersion: "v2"})
+		p.SetDrift(snapshot.Drift{Status: snapshot.DriftUnavailable, PinnedVersion: "v1"})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SetDrift blocked on slow subscriber")
+	}
+
+	latest := p.Snapshot().Version
+	select {
+	case ev := <-ch:
+		if ev.Version != latest {
+			t.Errorf("coalesced event version = %d, want latest %d", ev.Version, latest)
+		}
+	default:
+		t.Fatal("expected coalesced event on slow subscriber")
+	}
+
+	// Unsubscribe twice to confirm idempotence and ensure subsequent broadcasts do not panic or deliver.
+	unsub()
+	unsub()
+	p.SetDrift(snapshot.Drift{Status: snapshot.DriftCurrent, PinnedVersion: "v2"})
+
+	select {
+	case ev := <-ch:
+		t.Errorf("unsubscribed channel received event %+v", ev)
+	default:
+	}
+	select {
+	case ev := <-activeCh:
+		if ev.Version != p.Snapshot().Version {
+			t.Errorf("active subscriber version = %d, want %d", ev.Version, p.Snapshot().Version)
+		}
+	default:
+		t.Error("active subscriber did not receive event after sibling unsubscribed")
+	}
+}
+
+type progressRunner struct {
+	mu            sync.Mutex
+	base          ghrunner.Runner
+	onPhase       func(phase string)
+	failOwners    error
+	failDiscovery error
+	failProbe     error
+	chunkCalls    int
+	issueErrRepos map[string]error
+	repoCount     int
+	releaseIssues chan struct{}
+	enteredIssues chan struct{}
+	enterOnce     sync.Once
+}
+
+func (r *progressRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
+	if args[0] == "api" && args[1] != "graphql" && args[1] != "rate_limit" {
+		if r.onPhase != nil {
+			r.onPhase("owners")
+		}
+		if r.failOwners != nil {
+			return ghrunner.Result{}, r.failOwners
+		}
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	}
+	if args[0] == "api" && args[1] == "graphql" {
+		phase := graphqlPhase(graphqlVars(args)["query"])
+		if r.onPhase != nil {
+			r.onPhase(phase)
+		}
+		switch phase {
+		case "discovery":
+			if r.failDiscovery != nil {
+				return ghrunner.Result{}, r.failDiscovery
+			}
+			if r.repoCount > 0 {
+				body, err := repoSearchGraphQLJSON(r.repoCount)
+				if err != nil {
+					return ghrunner.Result{}, err
+				}
+				return ghrunner.Result{Stdout: body}, nil
+			}
+		case "probe":
+			if r.failProbe != nil {
+				return ghrunner.Result{}, r.failProbe
+			}
+		case "issues":
+			r.mu.Lock()
+			r.chunkCalls++
+			r.mu.Unlock()
+			if r.enteredIssues != nil {
+				r.enterOnce.Do(func() { close(r.enteredIssues) })
+			}
+			if r.releaseIssues != nil {
+				select {
+				case <-r.releaseIssues:
+				case <-ctx.Done():
+					return ghrunner.Result{}, ctx.Err()
+				}
+			}
+			if r.repoCount > 0 || len(r.issueErrRepos) > 0 {
+				return respondIssuesBatch(parseIssueAliases(args), func(repo string) ([]byte, *ghrunner.GraphQLError, error) {
+					if err := r.issueErrRepos[repo]; err != nil {
+						return nil, &ghrunner.GraphQLError{Type: "INTERNAL", Message: err.Error()}, nil
+					}
+					if r.repoCount > 0 {
+						return []byte("[]"), nil, nil
+					}
+					if repo == "acme/api" {
+						return issuesFullJSON, nil, nil
+					}
+					return issuesClosedJSON, nil, nil
+				})
+			}
+		}
+	}
+	return r.base.Run(ctx, args...)
+}
+
+func TestPollColdStartPhasesAndProgressivePlaceholders(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	enteredIssues := make(chan struct{})
+	releaseIssues := make(chan struct{})
+	var p *Poller
+	var seen []snapshot.Progress
+
+	pr := &progressRunner{
+		base:          &fakeRunner{clock: clk},
+		enteredIssues: enteredIssues,
+		releaseIssues: releaseIssues,
+		onPhase: func(phase string) {
+			if p != nil && (phase == "owners" || phase == "discovery" || phase == "issues") {
+				seen = append(seen, p.Snapshot().Progress)
+			}
+		},
+	}
+	p = New(Config{Runner: pr, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.poll(context.Background())
+	}()
+
+	<-enteredIssues
+	mid := p.Snapshot()
+	if mid.State != snapshot.StateReady {
+		t.Fatalf("mid-poll state = %q, want %q", mid.State, snapshot.StateReady)
+	}
+	if want := []string{"acme/api", "octocat/tools"}; !reflect.DeepEqual(mid.Repositories, want) {
+		t.Errorf("mid-poll repositories = %v, want %v", mid.Repositories, want)
+	}
+	if mid.Progress != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 0, Total: 2}) {
+		t.Errorf("mid-poll progress = %+v, want reading 0/2", mid.Progress)
+	}
+	if len(mid.Flows) != 2 {
+		t.Fatalf("mid-poll flows len = %d, want 2", len(mid.Flows))
+	}
+	for _, f := range mid.Flows {
+		if f.Stage != nil || f.Badges == nil || len(f.Badges) != 0 || !f.Refreshing || !f.Unread || len(f.Artifacts) == 0 {
+			t.Errorf("mid-poll placeholder %s = %+v, want nil stage, empty badges, discovered artifacts, refreshing+unread true", f.Key, f)
+		}
+	}
+
+	close(releaseIssues)
+	<-done
+
+	wantSeen := []snapshot.Progress{
+		{Phase: snapshot.PhaseOwners},
+		{Phase: snapshot.PhaseDiscovery},
+		{Phase: snapshot.PhaseReading, Done: 0, Total: 2},
+	}
+	if !reflect.DeepEqual(seen, wantSeen) {
+		t.Errorf("observed phase progress = %+v, want %+v", seen, wantSeen)
+	}
+
+	after := p.Snapshot()
+	if after.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("final progress = %+v, want idle 0/0", after.Progress)
+	}
+	for _, f := range after.Flows {
+		if f.Refreshing || f.Unread || f.Stage == nil {
+			t.Errorf("final flow %s = (stage=%v refreshing=%v unread=%v), want stage set and refreshing/unread false", f.Key, f.Stage, f.Refreshing, f.Unread)
+		}
+	}
+}
+
+func TestPollChunkedBatchPublishesOncePerChunkAndTracksDone(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	var p *Poller
+	var snapshotsBetweenChunks []snapshot.Snapshot
+	var versionsAtIssueCall []int
+
+	pr := &progressRunner{
+		base:      &fakeRunner{clock: clk},
+		repoCount: 25,
+		issueErrRepos: map[string]error{
+			"acme/repo-02": errors.New("repo read boom"),
+		},
+		onPhase: func(phase string) {
+			if p != nil && phase == "issues" {
+				s := p.Snapshot()
+				snapshotsBetweenChunks = append(snapshotsBetweenChunks, s)
+				versionsAtIssueCall = append(versionsAtIssueCall, s.Version)
+			}
+		},
+	}
+	p = New(Config{Runner: pr, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	p.poll(context.Background())
+
+	if len(snapshotsBetweenChunks) != 2 {
+		t.Fatalf("issue batch calls = %d, want 2 (20 + 5)", len(snapshotsBetweenChunks))
+	}
+	if got := snapshotsBetweenChunks[0].Progress; got != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 0, Total: 25}) {
+		t.Errorf("chunk 1 start progress = %+v, want reading 0/25", got)
+	}
+	if got := snapshotsBetweenChunks[1].Progress; got != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 20, Total: 25}) {
+		t.Errorf("chunk 2 start progress = %+v, want reading 20/25 (including errored repo)", got)
+	}
+	if diff := versionsAtIssueCall[1] - versionsAtIssueCall[0]; diff != 1 {
+		t.Errorf("version bump across chunk 1 = %d, want 1", diff)
+	}
+	completedInChunk1 := 0
+	stillRefreshing := 0
+	for _, f := range snapshotsBetweenChunks[1].Flows {
+		if !f.Refreshing && !f.Unread {
+			completedInChunk1++
+		} else if f.Refreshing && f.Unread {
+			stillRefreshing++
+		}
+	}
+	if completedInChunk1 != 20 || stillRefreshing != 5 {
+		t.Errorf("after chunk 1: completed=%d stillRefreshing=%d, want 20 and 5", completedInChunk1, stillRefreshing)
+	}
+	final := p.Snapshot()
+	if final.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("final progress = %+v, want idle 0/0", final.Progress)
+	}
+	erroredFound := false
+	for _, f := range final.Flows {
+		if f.Repository == "acme/repo-02" {
+			erroredFound = true
+			if f.ReadError == "" || f.Refreshing || f.Unread {
+				t.Errorf("errored flow = %+v, want readError set and refreshing/unread false", f)
+			}
+		}
+	}
+	if !erroredFound {
+		t.Error("did not find acme/repo-02 in final flows")
+	}
+}
+
+func TestPollProgressTotalExcludesSkippedAndUnchangedProbedRepos(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	base := &fakeRunner{clock: clk, useMapSpec: true}
+	p := New(Config{Runner: base, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+	p.poll(context.Background())
+
+	// Second poll runs immediately: acme/api is settled & skipped, octocat/tools is probed & unchanged.
+	var seen []snapshot.Progress
+	pr := &progressRunner{
+		base: base,
+		onPhase: func(phase string) {
+			if phase == "issues" {
+				seen = append(seen, p.Snapshot().Progress)
+			}
+		},
+	}
+	p.cfg.Runner = pr
+	p.poll(context.Background())
+
+	if len(seen) != 0 {
+		t.Fatalf("unexpected issue reads when all repos skipped/unchanged: %+v", seen)
+	}
+	if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", got)
+	}
+
+	// Mark probe changed: only unsettled octocat/tools (2 flows) should be counted, excluding settled acme/api (1 flow).
+	base.probeChanged = true
+	p.poll(context.Background())
+
+	if len(seen) != 1 || seen[0] != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 0, Total: 2}) {
+		t.Errorf("progress on changed probe = %+v, want [reading 0/2]", seen)
+	}
+}
+
+func TestPollEarlyReturnErrorsResetProgressToIdle(t *testing.T) {
+	t.Run("owners error", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		p := New(Config{
+			Runner:   &progressRunner{base: &fakeRunner{clock: clk}, failOwners: errors.New("owners boom")},
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait:     clk.Wait,
+		})
+		p.poll(context.Background())
+		if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+			t.Errorf("progress after owners error = %+v, want idle 0/0", got)
+		}
+	})
+
+	t.Run("discovery error", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		p := New(Config{
+			Runner:   &progressRunner{base: &fakeRunner{clock: clk}, failDiscovery: errors.New("discovery boom")},
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait:     clk.Wait,
+		})
+		p.poll(context.Background())
+		if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+			t.Errorf("progress after discovery error = %+v, want idle 0/0", got)
+		}
+	})
+
+	t.Run("probe rate-limit error", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		base := &fakeRunner{clock: clk}
+		p := New(Config{Runner: base, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		p.poll(context.Background())
+
+		p.cfg.Runner = &progressRunner{
+			base:      base,
+			failProbe: errors.New("gh api graphql: API rate limit exceeded"),
+		}
+		if !p.poll(context.Background()) {
+			t.Fatal("poll() = false, want rate-limited poll")
+		}
+		if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+			t.Errorf("progress after probe rate limit = %+v, want idle 0/0", got)
+		}
+		if !p.gateClosed() {
+			t.Error("gateClosed() = false, want gate closed")
+		}
+	})
+}
+
+type syncClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *syncClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *syncClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+type countingRunner struct {
+	base  ghrunner.Runner
+	polls atomic.Int32
+	onOrg func()
+}
+
+func (r *countingRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
+	if len(args) >= 2 && args[0] == "api" && args[1] != "graphql" && args[1] != "rate_limit" {
+		if r.onOrg != nil {
+			r.onOrg()
+		}
+	}
+	if len(args) >= 2 && args[0] == "api" && args[1] == "graphql" {
+		if graphqlPhase(graphqlVars(args)["query"]) == "discovery" {
+			r.polls.Add(1)
+		}
+	}
+	return r.base.Run(ctx, args...)
+}
+
+func waitUntil(t *testing.T, label string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", label)
+}
+
+func TestRunPausesAfterIdleTimeoutAndMakesNoGitHubCalls(t *testing.T) {
+	clk := &syncClock{now: t0}
+	runner := &countingRunner{base: &fakeRunner{}}
+	waits := make(chan time.Duration, 16)
+	releaseWait := make(chan struct{}, 16)
+	p := New(Config{
+		Runner:   runner,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clk.Now,
+		Wait: func(ctx context.Context, d time.Duration) bool {
+			waits <- d
+			select {
+			case <-ctx.Done():
+				return false
+			case <-releaseWait:
+				clk.Advance(d)
+				return true
+			}
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	var versionBeforePause int
+	for i := 0; i < 5; i++ {
+		d := <-waits
+		if d != 60*time.Second {
+			t.Fatalf("wait %d = %v, want 60s", i, d)
+		}
+		versionBeforePause = p.Snapshot().Version
+		releaseWait <- struct{}{}
+	}
+
+	waitUntil(t, "poller paused", func() bool { return p.Snapshot().Paused })
+	snap := p.Snapshot()
+	if snap.Version <= versionBeforePause {
+		t.Errorf("paused version = %d, want > %d", snap.Version, versionBeforePause)
+	}
+	pollsAtPause := runner.polls.Load()
+	if pollsAtPause != 5 {
+		t.Errorf("polls at pause = %d, want 5", pollsAtPause)
+	}
+
+	// Advancing time further while paused must make zero additional GitHub calls.
+	clk.Advance(30 * time.Minute)
+	time.Sleep(20 * time.Millisecond)
+	if got := runner.polls.Load(); got != pollsAtPause {
+		t.Errorf("polls while paused = %d, want %d", got, pollsAtPause)
+	}
+	if !p.Snapshot().Paused {
+		t.Error("poller unexpectedly cleared paused state without activity")
+	}
+}
+
+func TestRunStaysActiveWhileSSEOpen(t *testing.T) {
+	clk := &syncClock{now: t0}
+	runner := &countingRunner{base: &fakeRunner{}}
+	p := New(Config{
+		Runner:   runner,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clk.Now,
+		Wait: func(ctx context.Context, d time.Duration) bool {
+			clk.Advance(d)
+			return ctx.Err() == nil
+		},
+	})
+	_, unsub1 := p.Subscribe()
+	_, unsub2 := p.Subscribe()
+	defer unsub2()
+
+	var waitCount atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cfg.Wait = func(ctx context.Context, d time.Duration) bool {
+		clk.Advance(d)
+		n := waitCount.Add(1)
+		if n == 6 {
+			// Closing one of two streams keeps the poller active.
+			unsub1()
+		}
+		if n == 12 {
+			cancel()
+		}
+		return ctx.Err() == nil
+	}
+	p.Run(ctx)
+
+	if p.Snapshot().Paused {
+		t.Error("poller paused while at least one SSE stream remained open")
+	}
+	if got := runner.polls.Load(); got != 12 {
+		t.Errorf("polls = %d, want 12", got)
+	}
+}
+
+func TestSSEDisconnectStartsIdleTimerFromDisconnectTime(t *testing.T) {
+	clk := &syncClock{now: t0}
+	runner := &countingRunner{base: &fakeRunner{}}
+	waits := make(chan time.Duration, 32)
+	releaseWait := make(chan struct{}, 32)
+	p := New(Config{
+		Runner:   runner,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clk.Now,
+		Wait: func(ctx context.Context, d time.Duration) bool {
+			waits <- d
+			select {
+			case <-ctx.Done():
+				return false
+			case <-releaseWait:
+				clk.Advance(d)
+				return true
+			}
+		},
+	})
+	_, unsub := p.Subscribe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// Stay active for 8 minutes while SSE is open.
+	for i := 0; i < 8; i++ {
+		<-waits
+		if p.Snapshot().Paused {
+			t.Fatalf("poller paused while SSE was open at minute %d", i)
+		}
+		releaseWait <- struct{}{}
+	}
+	<-waits
+	disconnectAt := clk.Now()
+	unsub()
+	p.mu.Lock()
+	gotLast := p.lastActivity
+	p.mu.Unlock()
+	if !gotLast.Equal(disconnectAt) {
+		t.Fatalf("lastActivity after disconnect = %v, want %v", gotLast, disconnectAt)
+	}
+
+	// Still active at 4m59s after disconnect.
+	clk.Advance(4*time.Minute + 59*time.Second)
+	p.mu.Lock()
+	stillActive := !p.isIdleLocked(clk.Now())
+	p.mu.Unlock()
+	if !stillActive {
+		t.Error("isIdleLocked at 4m59s after disconnect = true, want false")
+	}
+
+	// Idle at 5m00s after disconnect.
+	clk.Advance(time.Second)
+	releaseWait <- struct{}{}
+	waitUntil(t, "poller paused 5m after disconnect", func() bool { return p.Snapshot().Paused })
+}
+
+func TestRecordActivityAndSubscribeWakePausedPoller(t *testing.T) {
+	t.Run("stale data wakes immediately via RecordActivity", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pausedVer := p.Snapshot().Version
+		pollsBefore := runner.polls.Load()
+
+		clk.Advance(2 * time.Minute)
+		p.RecordActivity()
+		if p.Snapshot().Paused {
+			t.Fatal("RecordActivity did not clear Paused immediately")
+		}
+		if p.Snapshot().Version <= pausedVer {
+			t.Errorf("version after RecordActivity = %d, want > %d", p.Snapshot().Version, pausedVer)
+		}
+		waitUntil(t, "immediate poll after wake", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+
+	t.Run("stale data wakes immediately via Subscribe", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pollsBefore := runner.polls.Load()
+
+		clk.Advance(2 * time.Minute)
+		ch, unsub := p.Subscribe()
+		defer unsub()
+		if p.Snapshot().Paused {
+			t.Fatal("Subscribe did not clear Paused immediately")
+		}
+		select {
+		case ev := <-ch:
+			if ev.Paused {
+				t.Errorf("wake event paused = true, want false")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected wake event on subscriber channel")
+		}
+		waitUntil(t, "immediate poll after Subscribe wake", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+
+	t.Run("nil PollCompletedAt wakes immediately", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		enteredWait := make(chan struct{}, 1)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, _ time.Duration) bool {
+				select {
+				case enteredWait <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				return false
+			},
+		})
+		p.mu.Lock()
+		p.lastActivity = t0.Add(-idleTimeout)
+		p.mu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		waitUntil(t, "paused with nil PollCompletedAt", func() bool { return p.Snapshot().Paused })
+		if got := runner.polls.Load(); got != 0 {
+			t.Fatalf("polls before wake = %d, want 0", got)
+		}
+		if p.Snapshot().PollCompletedAt != nil {
+			t.Fatalf("PollCompletedAt = %v, want nil", p.Snapshot().PollCompletedAt)
+		}
+
+		p.RecordActivity()
+		waitUntil(t, "first poll after wake", func() bool { return runner.polls.Load() == 1 })
+		<-enteredWait
+	})
+
+	t.Run("fresh data waits until NextPollAt instead of polling early", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pollsBefore := runner.polls.Load()
+
+		completed := clk.Now().Add(-30 * time.Second)
+		nextPoll := clk.Now().Add(30 * time.Second)
+		p.mu.Lock()
+		p.snap.PollCompletedAt = &completed
+		p.snap.NextPollAt = &nextPoll
+		p.mu.Unlock()
+
+		p.RecordActivity()
+		if p.Snapshot().Paused {
+			t.Fatal("RecordActivity did not clear Paused")
+		}
+		select {
+		case gotWait := <-waits:
+			if gotWait != 30*time.Second {
+				t.Errorf("fresh-wake wait = %v, want 30s until NextPollAt", gotWait)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected poller to wait until NextPollAt for fresh data")
+		}
+		if got := runner.polls.Load(); got != pollsBefore {
+			t.Fatalf("polled early while data was fresh: polls = %d, want %d", got, pollsBefore)
+		}
+
+		releaseWait <- struct{}{}
+		waitUntil(t, "poll after NextPollAt elapses", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+}
+
+func TestManualRefreshOverviewForcesImmediatePoll(t *testing.T) {
+	t.Run("wakes paused poller even when data is fresh", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pollsBefore := runner.polls.Load()
+
+		completed := clk.Now().Add(-10 * time.Second)
+		nextPoll := clk.Now().Add(50 * time.Second)
+		p.mu.Lock()
+		p.snap.PollCompletedAt = &completed
+		p.snap.NextPollAt = &nextPoll
+		p.mu.Unlock()
+
+		res := p.ManualRefresh("overview", "", "")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(overview) = %+v, want Found=true RateLimited=false", res)
+		}
+		if p.Snapshot().Paused {
+			t.Fatal("ManualRefresh(overview) did not clear Paused")
+		}
+		waitUntil(t, "forced poll while paused and fresh", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+
+	t.Run("interrupts inter-poll wait when data is fresh", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				<-ctx.Done()
+				return false
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		<-waits
+		pollsBefore := runner.polls.Load()
+
+		res := p.ManualRefresh("overview", "", "")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(overview) = %+v, want Found=true RateLimited=false", res)
+		}
+		waitUntil(t, "forced poll during inter-poll wait", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+}
+
+func TestManualRefreshRepoAndFlowBypassFreshnessAndSettledSkipping(t *testing.T) {
+	initialIssues := `[
+		{"number": 1, "title": "[alpha] Spec", "url": "https://github.com/acme/app/issues/1", "body": "## Source\n- **Branch**: feat/alpha\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 2, "title": "[done] Spec", "url": "https://github.com/acme/app/issues/2", "body": "## Source\n- **Branch**: feat/done\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+	updatedIssues := `[
+		{"number": 1, "title": "[alpha] Spec", "url": "https://github.com/acme/app/issues/1", "body": "## Source\n- **Branch**: feat/alpha\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "NOT_PLANNED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 2, "title": "[done] Spec", "url": "https://github.com/acme/app/issues/2", "body": "## Source\n- **Branch**: feat/done\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "NOT_PLANNED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+
+	t.Run("flow scope forces only targeted settled flow within 60s", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		r := &mixedRepoRunner{issues: initialIssues, prs: "[]"}
+		p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		p.poll(context.Background())
+
+		r.mu.Lock()
+		r.issues = updatedIssues
+		r.specNums = nil
+		r.prBranches = nil
+		r.phase1Calls = 0
+		r.mu.Unlock()
+
+		// Only 1 second elapsed (well inside scopedMaxAge=60s).
+		clk.now = clk.now.Add(time.Second)
+		res := p.ManualRefresh("flow", "acme/app", "alpha")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(flow) = %+v, want Found=true RateLimited=false", res)
+		}
+		p.wg.Wait()
+
+		r.mu.Lock()
+		phase1Calls := r.phase1Calls
+		specNums := append([]int(nil), r.specNums...)
+		r.mu.Unlock()
+		if phase1Calls != 1 {
+			t.Fatalf("Phase 1 calls = %d, want 1", phase1Calls)
+		}
+		sawAlpha := false
+		for _, num := range specNums {
+			if num == 1 {
+				sawAlpha = true
+			}
+			if num == 2 {
+				t.Errorf("untargeted settled sibling spec 2 was reread: specNums=%v", specNums)
+			}
+		}
+		if !sawAlpha {
+			t.Errorf("targeted settled spec 1 was not reread: specNums=%v", specNums)
+		}
+		if got := findFlow(t, p.Snapshot(), "acme/app/alpha").SpecStateReason; got != "NOT_PLANNED" {
+			t.Errorf("alpha SpecStateReason = %q, want NOT_PLANNED", got)
+		}
+		if got := findFlow(t, p.Snapshot(), "acme/app/done").SpecStateReason; got != "COMPLETED" {
+			t.Errorf("done SpecStateReason = %q, want preserved COMPLETED", got)
+		}
+	})
+
+	t.Run("repo scope forces all settled flows within 60s", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		r := &mixedRepoRunner{issues: initialIssues, prs: "[]"}
+		p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		p.poll(context.Background())
+
+		r.mu.Lock()
+		r.issues = updatedIssues
+		r.specNums = nil
+		r.prBranches = nil
+		r.phase1Calls = 0
+		r.mu.Unlock()
+
+		clk.now = clk.now.Add(time.Second)
+		res := p.ManualRefresh("repo", "acme/app", "")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(repo) = %+v, want Found=true RateLimited=false", res)
+		}
+		p.wg.Wait()
+
+		if got := findFlow(t, p.Snapshot(), "acme/app/alpha").SpecStateReason; got != "NOT_PLANNED" {
+			t.Errorf("alpha SpecStateReason = %q, want NOT_PLANNED", got)
+		}
+		if got := findFlow(t, p.Snapshot(), "acme/app/done").SpecStateReason; got != "NOT_PLANNED" {
+			t.Errorf("done SpecStateReason = %q, want NOT_PLANNED", got)
+		}
+	})
+}
+
+func TestManualRefreshUnknownTargetRateLimitAndInflightDedup(t *testing.T) {
+	t.Run("unknown target returns Found false when ready", func(t *testing.T) {
+		p, _, _, _ := newRepoFixture(t)
+		if res := p.ManualRefresh("repo", "acme/missing", ""); res.Found {
+			t.Errorf("ManualRefresh(missing repo) = %+v, want Found=false", res)
+		}
+		if res := p.ManualRefresh("flow", "acme/api", "missing"); res.Found {
+			t.Errorf("ManualRefresh(missing flow) = %+v, want Found=false", res)
+		}
+	})
+
+	t.Run("unknown target returns Found true when pending", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		p := New(Config{Runner: &fakeRunner{}, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		if res := p.ManualRefresh("repo", "acme/api", ""); !res.Found || res.RateLimited {
+			t.Errorf("ManualRefresh(pending repo) = %+v, want Found=true RateLimited=false", res)
+		}
+		if res := p.ManualRefresh("flow", "acme/api", "flow-a"); !res.Found || res.RateLimited {
+			t.Errorf("ManualRefresh(pending flow) = %+v, want Found=true RateLimited=false", res)
+		}
+	})
+
+	t.Run("rate-limit gate returns RateLimited and RetryAt", func(t *testing.T) {
+		p, rl, clk, _ := newRepoFixture(t)
+		retryAt := clk.Now().Add(45 * time.Second)
+		p.mu.Lock()
+		p.retryAt = retryAt
+		p.mu.Unlock()
+
+		for _, tc := range []struct {
+			scope, repo, slug string
+		}{
+			{"overview", "", ""},
+			{"repo", "acme/api", ""},
+			{"flow", "acme/api", "flow-a"},
+		} {
+			res := p.ManualRefresh(tc.scope, tc.repo, tc.slug)
+			if !res.Found || !res.RateLimited || !res.RetryAt.Equal(retryAt) {
+				t.Errorf("ManualRefresh(%s) = %+v, want Found=true RateLimited=true RetryAt=%v", tc.scope, res, retryAt)
+			}
+		}
+		if n := rl.allCalls(); n != 0 {
+			t.Errorf("calls while rate-limited = %d, want 0", n)
+		}
+	})
+
+	t.Run("inflight dedup skips starting duplicate forced read", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		rl := newReadLogRunner(&fakeRunner{})
+		p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+		p.poll(context.Background())
+		rl.reset()
+
+		rl.mu.Lock()
+		rl.holdRepo = "acme/api"
+		rl.started = make(chan struct{}, 4)
+		rl.gate = make(chan struct{})
+		rl.mu.Unlock()
+
+		if res := p.ManualRefresh("repo", "acme/api", ""); !res.Found || res.RateLimited {
+			t.Fatalf("first ManualRefresh = %+v, want Found=true RateLimited=false", res)
+		}
+		<-rl.started
+
+		if res := p.ManualRefresh("flow", "acme/api", "flow-a"); !res.Found || res.RateLimited {
+			t.Fatalf("second ManualRefresh = %+v, want Found=true RateLimited=false", res)
+		}
+		close(rl.gate)
+		p.wg.Wait()
+
+		if got := rl.count("acme/api"); got != 1 {
+			t.Errorf("acme/api read count = %d, want 1 (inflight dedup)", got)
+		}
+	})
+}
+
+func TestReadReposMarksCachedFlowsRefreshing(t *testing.T) {
+	t.Run("cached poll sets refreshing with version bump, keeps scoped callers consistent, and clears on completion", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		fr := &fakeRunner{probeChanged: true}
+		rl := newReadLogRunner(fr)
+		p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+		p.poll(context.Background())
+		rl.reset()
+
+		events, unsub := p.Subscribe()
+		defer unsub()
+
+		rl.mu.Lock()
+		rl.holdRepo = "acme/api"
+		rl.started = make(chan struct{}, 1)
+		rl.gate = make(chan struct{})
+		rl.mu.Unlock()
+
+		beforeVer := p.Snapshot().Version
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.poll(context.Background())
+		}()
+
+		<-rl.started
+		mid := p.Snapshot()
+		if mid.Version != beforeVer+4 {
+			t.Errorf("mid-poll version = %d, want %d (owners, discovery, reading, refreshing)", mid.Version, beforeVer+4)
+		}
+		flowA := findFlow(t, mid, "acme/api/flow-a")
+		if !flowA.Refreshing {
+			t.Errorf("acme/api/flow-a refreshing = false while readRepos holds batch, want true")
+		}
+		if f := findFlow(t, mid, "octocat/tools/flow-b"); f.Refreshing {
+			t.Errorf("octocat/tools/flow-b refreshing = true for settled skipped repo, want false")
+		}
+		repoDoc := snapshot.BuildRepo("acme/api", []snapshot.Flow{flowA}, mid)
+		if len(repoDoc.Groups) == 0 || len(repoDoc.Groups[0].Flows) == 0 || !repoDoc.Groups[0].Flows[0].Refreshing {
+			t.Errorf("BuildRepo(acme/api) refreshing card missing or false: doc=%+v", repoDoc)
+		}
+		flowDoc := snapshot.BuildFlow(flowA, mid)
+		if !flowDoc.Refreshing {
+			t.Errorf("BuildFlow(acme/api, flow-a) refreshing = false, want true")
+		}
+		select {
+		case ev := <-events:
+			if ev.Version != mid.Version {
+				t.Errorf("broadcast event version = %d, want %d", ev.Version, mid.Version)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for refreshing broadcast event")
+		}
+
+		if !p.RefreshRepo(context.Background(), "acme/api") {
+			t.Error("RefreshRepo(acme/api) = false while inflight, want true")
+		}
+		if !p.RefreshFlow(context.Background(), "acme/api", "flow-a") {
+			t.Error("RefreshFlow(acme/api, flow-a) = false while inflight, want true")
+		}
+		if res := p.ManualRefresh("repo", "acme/api", ""); !res.Found || res.RateLimited {
+			t.Errorf("ManualRefresh(repo, acme/api) = %+v while inflight, want Found=true RateLimited=false", res)
+		}
+		if f := findFlow(t, p.Snapshot(), "acme/api/flow-a"); !f.Refreshing {
+			t.Error("acme/api/flow-a refreshing = false after scoped calls during inflight poll read, want true")
+		}
+
+		close(rl.gate)
+		<-done
+
+		if got := rl.count("acme/api"); got != 1 {
+			t.Errorf("acme/api read count = %d, want 1", got)
+		}
+		after := p.Snapshot()
+		if after.Version <= mid.Version {
+			t.Errorf("final version = %d, want > %d", after.Version, mid.Version)
+		}
+		for _, f := range after.Flows {
+			if f.Refreshing {
+				t.Errorf("flow %s refreshing = true after poll finished, want false", f.Key)
+			}
+		}
+	})
+
+	t.Run("cold start emits no extra version bump for unread placeholders", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		rl := newReadLogRunner(&fakeRunner{})
+		rl.holdRepo = "acme/api"
+		rl.started = make(chan struct{}, 1)
+		rl.gate = make(chan struct{})
+		p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+
+		beforeVer := p.Snapshot().Version
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.poll(context.Background())
+		}()
+
+		<-rl.started
+		mid := p.Snapshot()
+		if mid.Version != beforeVer+3 {
+			t.Errorf("cold-start mid-poll version = %d, want %d (no extra bump from readRepos)", mid.Version, beforeVer+3)
+		}
+		for _, f := range mid.Flows {
+			if !f.Refreshing || !f.Unread {
+				t.Errorf("cold-start flow %s = (refreshing=%v unread=%v), want (true, true)", f.Key, f.Refreshing, f.Unread)
+			}
+		}
+
+		close(rl.gate)
+		<-done
+
+		after := p.Snapshot()
+		if after.Version <= mid.Version {
+			t.Errorf("cold-start final version = %d, want > %d", after.Version, mid.Version)
+		}
+		for _, f := range after.Flows {
+			if f.Refreshing {
+				t.Errorf("cold-start flow %s refreshing = true after poll finished, want false", f.Key)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		err    error
+		cancel bool
+	}{
+		{name: "error", err: errors.New("gh api graphql: boom")},
+		{name: "rate limit", err: errors.New("gh api graphql: API rate limit exceeded")},
+		{name: "cancel", cancel: true},
+	} {
+		t.Run("clears refreshing with version bump on "+tc.name, func(t *testing.T) {
+			clk := &syncClock{now: t0}
+			fr := &fakeRunner{}
+			rl := newReadLogRunner(fr)
+			p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+			p.poll(context.Background())
+			rl.reset()
+
+			if tc.err != nil {
+				fr.flowErrRepo = "acme/api"
+				fr.flowErr = tc.err
+				fr.rateLimitJSON = fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d}}}`, t0.Add(10*time.Minute).Unix())
+			}
+
+			rl.mu.Lock()
+			rl.holdRepo = "acme/api"
+			rl.started = make(chan struct{}, 1)
+			rl.gate = make(chan struct{})
+			rl.mu.Unlock()
+
+			events, unsub := p.Subscribe()
+			defer unsub()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			beforeVer := p.Snapshot().Version
+			p.mu.Lock()
+			keys := append([]discovery.Key(nil), p.found.Keys...)
+			issues := p.found.Issues
+			p.mu.Unlock()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				p.readRepos(ctx, keys, issues, map[string]bool{"acme/api": true})
+			}()
+
+			<-rl.started
+			mid := p.Snapshot()
+			if mid.Version != beforeVer+1 {
+				t.Errorf("mid version = %d, want %d", mid.Version, beforeVer+1)
+			}
+			if f := findFlow(t, mid, "acme/api/flow-a"); !f.Refreshing {
+				t.Errorf("acme/api/flow-a refreshing = false while readRepos holds batch, want true")
+			}
+			if f := findFlow(t, mid, "octocat/tools/flow-b"); f.Refreshing {
+				t.Errorf("octocat/tools/flow-b refreshing = true for unselected repo, want false")
+			}
+			select {
+			case ev := <-events:
+				if ev.Version != mid.Version {
+					t.Errorf("start event version = %d, want %d", ev.Version, mid.Version)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for refreshing-start event")
+			}
+
+			if tc.cancel {
+				cancel()
+			}
+			close(rl.gate)
+			<-done
+
+			after := p.Snapshot()
+			if after.Version <= mid.Version {
+				t.Errorf("end version = %d, want > %d", after.Version, mid.Version)
+			}
+			if f := findFlow(t, after, "acme/api/flow-a"); f.Refreshing {
+				t.Errorf("acme/api/flow-a refreshing = true after %s, want false", tc.name)
+			}
+			select {
+			case ev := <-events:
+				if ev.Version <= mid.Version {
+					t.Errorf("end event version = %d, want > %d", ev.Version, mid.Version)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for refreshing-end event")
+			}
+		})
 	}
 }

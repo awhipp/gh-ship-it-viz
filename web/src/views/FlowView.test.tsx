@@ -203,7 +203,7 @@ describe("FlowView", () => {
     renderView(client);
 
     expect(within(issueList()).getByText("#12 Build")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets/flows/alpha", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets/flows/alpha");
   });
 
   it("does not re-render the issue list when a refetch returns unchanged data", async () => {
@@ -225,5 +225,62 @@ describe("FlowView", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(blockerText.mock.calls.length).toBe(rendersBefore);
     blockerText.mockRestore();
+  });
+
+  it("renders cold-start progress, refreshing marker, and discovered placeholder links", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          flowFixture({
+            pollCompletedAt: null,
+            progress: { phase: "reading", done: 1, total: 3 },
+            stage: null,
+            refreshing: true,
+            totals: {
+              closed: 0,
+              open: 0,
+              openValidated: 0,
+              currentStage: null,
+              frontierTicket: null,
+              openBlockers: [],
+            },
+            graph: {
+              nodes: [{ number: 42, title: "[cold] Spec", url: "https://github.com/acme/widgets/issues/42", state: "OPEN", frontier: false, external: false }],
+              edges: [],
+            },
+            issues: [{ number: 42, title: "[cold] Spec", state: "OPEN", kind: "spec", blockers: [], frontier: false }],
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    expect(await screen.findByText("refreshing")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuemax", "3");
+    expect(within(issueList()).getByText("#42 [cold] Spec")).toBeInTheDocument();
+  });
+
+  it("hides cold-start progress after pollCompletedAt is set", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          flowFixture({
+            pollCompletedAt: "2026-12-18T10:00:00Z",
+            progress: { phase: "reading", done: 1, total: 3 },
+            refreshing: false,
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    await screen.findByRole("heading", { name: "Issues" });
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByText("refreshing")).not.toBeInTheDocument();
   });
 });

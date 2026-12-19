@@ -1,14 +1,21 @@
+import { useSnapshotEventsState } from "../api/events";
 import type { Envelope } from "../api/types";
 import { Banner } from "../components/Banner";
 import { WarningsControl } from "../components/WarningsControl";
+import { Badge } from "../components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import { useNow } from "../shell/useNow";
-import { clock } from "./format";
+import { clock, relativeAge } from "./format";
 
 export function EnvelopeNotices({ envelope }: { envelope: Envelope }) {
-  const { banner, bannerKind, nextPollAt, drift, warnings } = envelope;
+  const { latestEvent } = useSnapshotEventsState();
+  const { source, cachedAt, progress, banner, bannerKind, nextPollAt, drift, warnings } = envelope;
+  const refreshing = (latestEvent?.progress ?? progress).phase !== "idle";
   return (
     <div className="mb-4 space-y-2">
+      {source === "cache" && cachedAt !== null && (
+        <CachedAgePill cachedAt={cachedAt} refreshing={refreshing} />
+      )}
       {bannerKind === "rate-limit" && (
         <Banner variant="warning" className="flex flex-wrap items-center gap-2">
           <span>{`GitHub rate limit reached: ${banner}. Next poll ${clock(nextPollAt)}.`}</span>
@@ -27,6 +34,17 @@ export function EnvelopeNotices({ envelope }: { envelope: Envelope }) {
           <WarningsControl warnings={warnings} />
         </Banner>
       )}
+    </div>
+  );
+}
+
+function CachedAgePill({ cachedAt, refreshing }: { cachedAt: string; refreshing: boolean }) {
+  const now = useNow(1000);
+  const age = relativeAge(cachedAt, now);
+  const text = refreshing ? `Showing data from ${age} · refreshing` : `Showing data from ${age}`;
+  return (
+    <div>
+      <Badge className="text-muted-foreground">{text}</Badge>
     </div>
   );
 }

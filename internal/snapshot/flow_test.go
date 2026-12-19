@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
 )
@@ -156,5 +157,74 @@ func TestBuildFlowPendingDocumentHasEmptyLists(t *testing.T) {
 	}
 	if d.State != StatePending {
 		t.Errorf("state = %q, want %q", d.State, StatePending)
+	}
+	if d.Progress != (Progress{Phase: PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", d.Progress)
+	}
+}
+
+func TestBuildFlowPassesVersionProgressAndPaused(t *testing.T) {
+	cachedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	s := Snapshot{
+		State:    StateReady,
+		Version:  9,
+		Progress: Progress{Phase: PhaseDiscovery, Done: 0, Total: 0},
+		Paused:   true,
+		Source:   SourceCache,
+		CachedAt: &cachedAt,
+	}
+	d := BuildFlow(Flow{Repository: "acme/api", Slug: "flow-a"}, s)
+
+	if d.Version != 9 || d.Progress != s.Progress || !d.Paused || d.Source != SourceCache || d.CachedAt != &cachedAt {
+		t.Errorf("flow envelope metadata = %d %+v %v %q %v, want 9 %+v true cache %v", d.Version, d.Progress, d.Paused, d.Source, d.CachedAt, s.Progress, &cachedAt)
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal flow: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		t.Fatalf("unmarshal flow: %v", err)
+	}
+	if raw["version"] != float64(9) || raw["paused"] != true || raw["source"] != SourceCache || raw["cachedAt"] != "2026-01-02T03:04:05Z" {
+		t.Errorf("flow JSON version/paused/source/cachedAt = %v/%v/%v/%v, want 9/true/cache/2026-01-02T03:04:05Z", raw["version"], raw["paused"], raw["source"], raw["cachedAt"])
+	}
+	prog, ok := raw["progress"].(map[string]any)
+	if !ok || prog["phase"] != PhaseDiscovery || prog["done"] != float64(0) || prog["total"] != float64(0) {
+		t.Errorf("flow JSON progress = %v, want discovery 0/0", raw["progress"])
+	}
+}
+
+func TestBuildFlowExposesRefreshingAndDiscoveredPlaceholderLinks(t *testing.T) {
+	d := BuildFlow(Flow{
+		Repository: "acme/api",
+		Slug:       "cold-flow",
+		Badges:     []Badge{},
+		Refreshing: true,
+		Unread:     true,
+		Artifacts: []Artifact{
+			{Number: 10, Title: "[cold-flow] Map", URL: "https://github.com/acme/api/issues/10", State: "OPEN", Kind: KindMap, Labels: []string{"ship-it:map"}},
+			{Number: 11, Title: "[cold-flow] Spec", URL: "https://github.com/acme/api/issues/11", State: "OPEN", Kind: KindSpec, Labels: []string{"ship-it:spec"}},
+		},
+	}, Snapshot{State: StateReady})
+
+	if !d.Refreshing {
+		t.Error("refreshing = false, want true")
+	}
+	if d.Stage != nil {
+		t.Errorf("stage = %v, want nil", d.Stage)
+	}
+	if len(d.Issues) != 2 || d.Issues[0].Number != 10 || d.Issues[1].Number != 11 {
+		t.Fatalf("issues = %+v, want discovered issues 10 and 11", d.Issues)
+	}
+	if d.Issues[0].URL != "https://github.com/acme/api/issues/10" || d.Issues[1].Kind != KindSpec {
+		t.Errorf("issues metadata = %+v, want URL and kind preserved", d.Issues)
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal flow: %v", err)
+	}
+	if !strings.Contains(string(body), `"refreshing":true`) {
+		t.Errorf("flow JSON = %s, want refreshing true", body)
 	}
 }

@@ -10,7 +10,7 @@ import (
 // stagePipeline orders repo cards and groups. Stages outside it sort after Unknown.
 var stagePipeline = []string{
 	stage.Plan, stage.Spec, stage.Tickets, stage.Implement, stage.Review,
-	stage.AwaitingMerge, stage.MergedClosed, unknownStage,
+	stage.AwaitingMerge, stage.MergedClosed, loadingStage, unknownStage,
 }
 
 // FlowCard summarises one flow on the repo view. It carries no per-issue records.
@@ -22,6 +22,7 @@ type FlowCard struct {
 	BlockedTickets  int           `json:"blockedTickets"`
 	OpenPullRequest bool          `json:"openPullRequest"`
 	ReadError       string        `json:"readError"`
+	Refreshing      bool          `json:"refreshing"`
 }
 
 // StageGroup holds the cards for one stage in card order.
@@ -55,28 +56,34 @@ func BuildRepo(repo string, flows []Flow, base Snapshot) RepoDocument {
 		Totals:     RepoTotals{FlowsByStage: map[string]int{}},
 		Groups:     []StageGroup{},
 	}
-	var cards []FlowCard
+	type groupedCard struct {
+		card  FlowCard
+		group string
+	}
+	var cards []groupedCard
 	for _, f := range flows {
 		if f.Repository != repo {
 			continue
 		}
-		cards = append(cards, cardOf(f))
+		cards = append(cards, groupedCard{
+			card:  cardOf(f),
+			group: groupStageName(f),
+		})
 		d.Totals.add(f)
 	}
 	sort.SliceStable(cards, func(i, j int) bool {
-		ri, rj := stageRank(cards[i].Stage), stageRank(cards[j].Stage)
+		ri, rj := groupRank(cards[i].group), groupRank(cards[j].group)
 		if ri != rj {
 			return ri < rj
 		}
-		return cards[i].Slug < cards[j].Slug
+		return cards[i].card.Slug < cards[j].card.Slug
 	})
-	for _, c := range cards {
-		name := stageName(c.Stage)
-		if n := len(d.Groups); n == 0 || d.Groups[n-1].Stage != name {
-			d.Groups = append(d.Groups, StageGroup{Stage: name, Flows: []FlowCard{}})
+	for _, gc := range cards {
+		if n := len(d.Groups); n == 0 || d.Groups[n-1].Stage != gc.group {
+			d.Groups = append(d.Groups, StageGroup{Stage: gc.group, Flows: []FlowCard{}})
 		}
 		last := &d.Groups[len(d.Groups)-1]
-		last.Flows = append(last.Flows, c)
+		last.Flows = append(last.Flows, gc.card)
 	}
 	return d
 }
@@ -90,12 +97,13 @@ func cardOf(f Flow) FlowCard {
 		BlockedTickets:  blockedTickets(f),
 		OpenPullRequest: isOpenPullRequest(f),
 		ReadError:       f.ReadError,
+		Refreshing:      f.Refreshing,
 	}
 }
 
 // add folds one flow into the repo totals. A flow without ticket counts adds no tickets.
 func (t *RepoTotals) add(f Flow) {
-	t.FlowsByStage[stageName(f.Stage)]++
+	t.FlowsByStage[groupStageName(f)]++
 	if isOpenPullRequest(f) {
 		t.OpenPullRequests++
 	}
@@ -118,8 +126,7 @@ func stageName(s *string) string {
 	return *s
 }
 
-func stageRank(s *string) int {
-	name := stageName(s)
+func groupRank(name string) int {
 	for i, known := range stagePipeline {
 		if known == name {
 			return i

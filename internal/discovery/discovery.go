@@ -127,6 +127,19 @@ func (c *OwnerCache) Get(ctx context.Context, runner ghrunner.Runner, login stri
 	return append([]string(nil), owners...), nil
 }
 
+// Seed populates the cache for login with a defensive copy of owners and fetchedAt when owners is non-empty.
+func (c *OwnerCache) Seed(login string, owners []string, fetchedAt time.Time) {
+	if len(owners) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.login = login
+	c.owners = append([]string(nil), owners...)
+	c.fetchedAt = fetchedAt
+	c.cached = true
+}
+
 // SlugFromTitle returns the slug in a leading "[slug] " prefix, or false when the title has none.
 func SlugFromTitle(title string) (string, bool) {
 	m := slugPattern.FindStringSubmatch(title)

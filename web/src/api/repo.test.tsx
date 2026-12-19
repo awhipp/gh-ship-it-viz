@@ -44,7 +44,7 @@ describe("useRepo", () => {
     const { result } = renderHook(() => useRepo("acme", "widgets"), { wrapper: wrapper(newClient()) });
 
     await waitFor(() => expect(result.current.data?.repository).toBe("acme/widgets"));
-    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets");
   });
 
   it("refetches a pending repo every 5 seconds", async () => {

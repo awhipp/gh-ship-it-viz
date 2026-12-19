@@ -7,6 +7,7 @@ import { Badge } from "../components/ui/badge";
 import { Card } from "../components/ui/card";
 import { EnvelopeNotices } from "./EnvelopeNotices";
 import { OverviewSkeleton } from "./OverviewSkeleton";
+import { ProgressSteps, shouldShowProgress } from "./ProgressSteps";
 import { stageNames, stageText } from "./format";
 
 export function OverviewView() {
@@ -23,10 +24,16 @@ export function OverviewView() {
     </>
   );
 
+  const showProgress = shouldShowProgress(data);
+  const progressBar = showProgress ? (
+    <ProgressSteps progress={data?.progress ?? { phase: "idle", done: 0, total: 0 }} />
+  ) : null;
+
   if (!data || data.state === "pending") {
     return (
       <>
         {notices}
+        {progressBar}
         <OverviewSkeleton />
       </>
     );
@@ -35,6 +42,7 @@ export function OverviewView() {
   return (
     <>
       {notices}
+      {progressBar}
       <TotalsSection totals={data.totals} />
       <section className="mt-6 space-y-3">
         {data.repositories.length === 0 ? (
