@@ -2,15 +2,18 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"path"
 	"runtime"
+	"strings"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 )
@@ -56,9 +59,8 @@ func Handler(src Source, ui fs.FS) http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		w.Write(body)
 	})
-	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(snapshot.BuildOverview(src.Snapshot()))
+	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
+		writeJSONWithETag(w, r, snapshot.BuildOverview(src.Snapshot()))
 	})
 	mux.HandleFunc("GET /api/repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
@@ -68,8 +70,7 @@ func Handler(src Source, ui fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(snapshot.BuildRepo(repo, s.Flows, s))
+		writeJSONWithETag(w, r, snapshot.BuildRepo(repo, s.Flows, s))
 	})
 	mux.HandleFunc("GET /api/repos/{owner}/{repo}/flows/{slug}", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
@@ -86,10 +87,95 @@ func Handler(src Source, ui fs.FS) http.Handler {
 				f = candidate
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(snapshot.BuildFlow(f, s))
+		writeJSONWithETag(w, r, snapshot.BuildFlow(f, s))
 	})
-	return mux
+	return securityMiddleware(mux)
+}
+
+func securityMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, port := splitHostPortOrHost(r.Host)
+		if !isLoopbackHost(host) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodPost {
+			if _, ok := r.Header["Sec-Fetch-Site"]; ok {
+				sfs := r.Header.Get("Sec-Fetch-Site")
+				if sfs != "same-origin" && sfs != "none" {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+			}
+			if _, ok := r.Header["Origin"]; ok {
+				u, err := url.Parse(r.Header.Get("Origin"))
+				if err != nil || !strings.EqualFold(u.Scheme, "http") {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+				originPort := u.Port()
+				if originPort == "" {
+					originPort = "80"
+				}
+				reqPort := port
+				if reqPort == "" {
+					reqPort = "80"
+				}
+				if !strings.EqualFold(u.Hostname(), host) || originPort != reqPort {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func splitHostPortOrHost(raw string) (host, port string) {
+	if h, p, err := net.SplitHostPort(raw); err == nil {
+		return h, p
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		return raw[1 : len(raw)-1], ""
+	}
+	return raw, ""
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	return host == "127.0.0.1" || host == "::1" || strings.EqualFold(host, "localhost")
+}
+
+func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	sum := sha256.Sum256(body)
+	etag := fmt.Sprintf("\"%x\"", sum)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	if ifNoneMatchMatches(r.Header.Values("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+func ifNoneMatchMatches(values []string, etag string) bool {
+	for _, value := range values {
+		for _, token := range strings.Split(value, ",") {
+			if strings.TrimSpace(token) == etag {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // BrowserCommand returns the command that opens url in the default browser on goos.

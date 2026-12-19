@@ -44,7 +44,7 @@ describe("useOverview", () => {
     const { result } = renderHook(() => useOverview(), { wrapper: wrapper(newClient()) });
 
     await waitFor(() => expect(result.current.data?.totals.repos).toBe(1));
-    expect(fetchMock).toHaveBeenCalledWith("/api/overview", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/api/overview");
   });
 
   it("keeps the same object when a refetch returns unchanged data", async () => {

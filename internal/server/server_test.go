@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -57,7 +59,7 @@ func assertAppShell(t *testing.T, rec *httptest.ResponseRecorder) {
 
 func TestRootServesAppShell(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/", nil))
 
 	assertAppShell(t, rec)
 }
@@ -65,7 +67,7 @@ func TestRootServesAppShell(t *testing.T) {
 func TestLevelRoutesWithoutBuildServePlaceholder(t *testing.T) {
 	for _, path := range []string{"/", "/repos/acme/api", "/repos/acme/api/flows/flow-a"} {
 		rec := httptest.NewRecorder()
-		Handler(staticSource{}, fstest.MapFS{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		Handler(staticSource{}, fstest.MapFS{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+path, nil))
 
 		if rec.Code != http.StatusOK {
 			t.Errorf("GET %s status = %d, want 200", path, rec.Code)
@@ -81,7 +83,7 @@ func TestLevelRoutesWithoutBuildServePlaceholder(t *testing.T) {
 
 func TestAssetServesHashedFileImmutable(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/app-abc123.js", nil))
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/assets/app-abc123.js", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -99,7 +101,7 @@ func TestAssetServesHashedFileImmutable(t *testing.T) {
 
 func TestAssetUnknownFileIsNotFound(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil))
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/assets/missing.js", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -108,7 +110,7 @@ func TestAssetUnknownFileIsNotFound(t *testing.T) {
 
 func TestOverviewPendingBeforeFirstPoll(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/overview", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -124,7 +126,7 @@ func TestOverviewPendingBeforeFirstPoll(t *testing.T) {
 
 func TestSnapshotRouteIsRemoved(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/snapshot", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/snapshot", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -185,7 +187,7 @@ func TestOverviewReadyEncodesEnvelopeAndSummaries(t *testing.T) {
 	}}
 
 	rec := httptest.NewRecorder()
-	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/overview", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/overview", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -245,7 +247,7 @@ func TestBrowserCommand(t *testing.T) {
 
 func TestRepoPageServesEmbeddedPageAtRepoPath(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api", nil))
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/repos/acme/api", nil))
 
 	assertAppShell(t, rec)
 }
@@ -263,7 +265,7 @@ func TestRepoAPIRefreshesRepoAndEncodesDocument(t *testing.T) {
 	}}
 
 	rec := httptest.NewRecorder()
-	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/repos/acme/api", nil))
 
 	if refreshed != "acme/api" {
 		t.Errorf("refreshed repo = %q, want acme/api", refreshed)
@@ -287,7 +289,7 @@ func TestRepoAPIUnknownRepoIsNotFoundOnceReady(t *testing.T) {
 	src := staticSource{snap: snapshot.Snapshot{State: snapshot.StateReady}}
 
 	rec := httptest.NewRecorder()
-	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/missing", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/repos/acme/missing", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -298,7 +300,7 @@ func TestRepoAPIUnknownRepoIsPendingBeforeFirstPoll(t *testing.T) {
 	src := staticSource{snap: snapshot.Pending{}.Snapshot()}
 
 	rec := httptest.NewRecorder()
-	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/repos/acme/api", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -314,7 +316,7 @@ func TestRepoAPIUnknownRepoIsPendingBeforeFirstPoll(t *testing.T) {
 
 func TestFlowPageServesEmbeddedPageAtFlowPath(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/repos/acme/api/flows/flow-a", nil))
+	Handler(staticSource{}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/repos/acme/api/flows/flow-a", nil))
 
 	assertAppShell(t, rec)
 }
@@ -332,7 +334,7 @@ func TestFlowAPIRefreshesOnlyRequestedFlowAndEncodesDocument(t *testing.T) {
 	}}
 
 	rec := httptest.NewRecorder()
-	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/repos/acme/api/flows/flow-a", nil))
 
 	if refreshed != "acme/api/flow-a" {
 		t.Errorf("refreshed flow = %q, want acme/api/flow-a", refreshed)
@@ -353,7 +355,7 @@ func TestFlowAPIUnknownFlowIsNotFoundOnceReady(t *testing.T) {
 	src := staticSource{snap: snapshot.Snapshot{State: snapshot.StateReady}}
 
 	rec := httptest.NewRecorder()
-	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/missing", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/repos/acme/api/flows/missing", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
@@ -364,7 +366,7 @@ func TestFlowAPIUnknownFlowIsPendingBeforeFirstPoll(t *testing.T) {
 	src := staticSource{snap: snapshot.Pending{}.Snapshot()}
 
 	rec := httptest.NewRecorder()
-	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/repos/acme/api/flows/flow-a", nil))
+	Handler(src, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/repos/acme/api/flows/flow-a", nil))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -380,9 +382,225 @@ func TestFlowAPIUnknownFlowIsPendingBeforeFirstPoll(t *testing.T) {
 
 func TestVendorDagreRouteIsRemoved(t *testing.T) {
 	rec := httptest.NewRecorder()
-	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/vendor/dagre/dagre.min.js", nil))
+	Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/vendor/dagre/dagre.min.js", nil))
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", rec.Code)
 	}
 }
+
+func TestSecurityRejectsNonLoopbackAndEmptyHost(t *testing.T) {
+	h := Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI)
+	hosts := []string{
+		"",
+		":8080",
+		"example.com",
+		"example.com:8080",
+		"127.0.0.2:8080",
+		"localhost.evil.com:8080",
+		"0.0.0.0:8080",
+		"[::2]:8080",
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		for _, target := range []string{"/", "/api/overview"} {
+			for _, host := range hosts {
+				req := httptest.NewRequest(method, "http://127.0.0.1:8080"+target, nil)
+				req.Host = host
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Errorf("%s %s Host=%q: status = %d, want 403", method, target, host, rec.Code)
+				}
+			}
+		}
+	}
+}
+
+func TestSecurityAllowsLoopbackHosts(t *testing.T) {
+	h := Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI)
+	hosts := []string{
+		"127.0.0.1",
+		"127.0.0.1:8080",
+		"::1",
+		"[::1]",
+		"[::1]:8080",
+		"localhost",
+		"localhost:8080",
+		"LOCALHOST:8080",
+		"LocalHost",
+	}
+	for _, host := range hosts {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/overview", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET /api/overview Host=%q: status = %d, want 200", host, rec.Code)
+		}
+	}
+}
+
+func TestSecurityRejectsCrossSitePost(t *testing.T) {
+	h := Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI)
+	tests := []struct {
+		name         string
+		host         string
+		secFetchSite *string
+		origin       *string
+	}{
+		{name: "cross-site", host: "127.0.0.1:8080", secFetchSite: strPtr("cross-site")},
+		{name: "same-site", host: "127.0.0.1:8080", secFetchSite: strPtr("same-site")},
+		{name: "empty sec-fetch-site", host: "127.0.0.1:8080", secFetchSite: strPtr("")},
+		{name: "https origin", host: "127.0.0.1:8080", origin: strPtr("https://127.0.0.1:8080")},
+		{name: "foreign origin host", host: "127.0.0.1:8080", origin: strPtr("http://example.com:8080")},
+		{name: "mismatched port", host: "127.0.0.1:8080", origin: strPtr("http://127.0.0.1:9090")},
+		{name: "mismatched loopback alias", host: "127.0.0.1:8080", origin: strPtr("http://localhost:8080")},
+		{name: "null origin", host: "127.0.0.1:8080", origin: strPtr("null")},
+		{name: "omitted origin port vs non-80 host", host: "127.0.0.1:8080", origin: strPtr("http://127.0.0.1")},
+		{name: "non-http scheme", host: "127.0.0.1:8080", origin: strPtr("ftp://127.0.0.1:8080")},
+		{name: "bad origin with allowed sec-fetch-site", host: "127.0.0.1:8080", secFetchSite: strPtr("same-origin"), origin: strPtr("http://evil.test")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/overview", nil)
+			req.Host = tt.host
+			if tt.secFetchSite != nil {
+				req.Header.Set("Sec-Fetch-Site", *tt.secFetchSite)
+			}
+			if tt.origin != nil {
+				req.Header.Set("Origin", *tt.origin)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("status = %d, want 403", rec.Code)
+			}
+		})
+	}
+}
+
+func TestSecurityAllowsSameOriginPost(t *testing.T) {
+	h := Handler(staticSource{snap: snapshot.Pending{}.Snapshot()}, testUI)
+	tests := []struct {
+		name         string
+		host         string
+		secFetchSite string
+		origin       string
+	}{
+		{name: "absent headers", host: "127.0.0.1:8080"},
+		{name: "sec-fetch-site same-origin", host: "127.0.0.1:8080", secFetchSite: "same-origin"},
+		{name: "sec-fetch-site none", host: "127.0.0.1:8080", secFetchSite: "none"},
+		{name: "matching origin", host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080"},
+		{name: "matching origin and sec-fetch-site", host: "127.0.0.1:8080", secFetchSite: "same-origin", origin: "http://127.0.0.1:8080"},
+		{name: "default port 80 on origin", host: "127.0.0.1:80", origin: "http://127.0.0.1"},
+		{name: "default port 80 on host", host: "127.0.0.1", origin: "http://127.0.0.1:80"},
+		{name: "case-insensitive localhost and scheme", host: "localhost:8080", origin: "HTTP://LOCALHOST:8080"},
+		{name: "ipv6 loopback", host: "[::1]:8080", origin: "http://[::1]:8080"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/overview", nil)
+			req.Host = tt.host
+			if tt.secFetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tt.secFetchSite)
+			}
+			if tt.origin != "" {
+				req.Header.Set("Origin", tt.origin)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusMethodNotAllowed {
+				t.Errorf("status = %d, want 405 (allowed past security middleware)", rec.Code)
+			}
+		})
+	}
+}
+
+func TestConditionalGETOverviewRepoFlow(t *testing.T) {
+	stage := "Plan"
+	src := staticSource{
+		known:     true,
+		flowKnown: true,
+		snap: snapshot.Snapshot{
+			State:        snapshot.StateReady,
+			Owners:       []string{"acme"},
+			Repositories: []string{"acme/api"},
+			Flows: []snapshot.Flow{{
+				Key:        "acme/api/flow-a",
+				Repository: "acme/api",
+				Slug:       "flow-a",
+				Stage:      &stage,
+				Badges:     []snapshot.Badge{},
+				Artifacts:  []snapshot.Artifact{},
+			}},
+		},
+	}
+	h := Handler(src, testUI)
+	endpoints := []string{
+		"/api/overview",
+		"/api/repos/acme/api",
+		"/api/repos/acme/api/flows/flow-a",
+	}
+	for _, endpoint := range endpoints {
+		t.Run(endpoint, func(t *testing.T) {
+			first := httptest.NewRecorder()
+			h.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+endpoint, nil))
+			if first.Code != http.StatusOK {
+				t.Fatalf("first status = %d, want 200", first.Code)
+			}
+			if cc := first.Header().Get("Cache-Control"); cc != "no-cache" {
+				t.Errorf("Cache-Control = %q, want no-cache", cc)
+			}
+			sum := sha256.Sum256(first.Body.Bytes())
+			wantETag := fmt.Sprintf("\"%x\"", sum)
+			gotETag := first.Header().Get("ETag")
+			if gotETag != wantETag {
+				t.Fatalf("ETag = %q, want %q", gotETag, wantETag)
+			}
+
+			exact := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+endpoint, nil)
+			exact.Header.Set("If-None-Match", gotETag)
+			exactRec := httptest.NewRecorder()
+			h.ServeHTTP(exactRec, exact)
+			if exactRec.Code != http.StatusNotModified {
+				t.Errorf("exact If-None-Match status = %d, want 304", exactRec.Code)
+			}
+			if exactRec.Body.Len() != 0 {
+				t.Errorf("exact If-None-Match body len = %d, want 0", exactRec.Body.Len())
+			}
+			if exactRec.Header().Get("ETag") != wantETag {
+				t.Errorf("304 ETag = %q, want %q", exactRec.Header().Get("ETag"), wantETag)
+			}
+			if exactRec.Header().Get("Cache-Control") != "no-cache" {
+				t.Errorf("304 Cache-Control = %q, want no-cache", exactRec.Header().Get("Cache-Control"))
+			}
+
+			list := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+endpoint, nil)
+			list.Header.Set("If-None-Match", `"stale", `+gotETag+`, "other"`)
+			listRec := httptest.NewRecorder()
+			h.ServeHTTP(listRec, list)
+			if listRec.Code != http.StatusNotModified {
+				t.Errorf("list If-None-Match status = %d, want 304", listRec.Code)
+			}
+			if listRec.Body.Len() != 0 {
+				t.Errorf("list If-None-Match body len = %d, want 0", listRec.Body.Len())
+			}
+
+			miss := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+endpoint, nil)
+			miss.Header.Set("If-None-Match", `"different"`)
+			missRec := httptest.NewRecorder()
+			h.ServeHTTP(missRec, miss)
+			if missRec.Code != http.StatusOK {
+				t.Errorf("non-matching If-None-Match status = %d, want 200", missRec.Code)
+			}
+			if missRec.Body.String() != first.Body.String() {
+				t.Errorf("non-matching If-None-Match body differs from initial response")
+			}
+			if missRec.Header().Get("ETag") != wantETag {
+				t.Errorf("non-matching ETag = %q, want %q", missRec.Header().Get("ETag"), wantETag)
+			}
+		})
+	}
+}
+
+func strPtr(s string) *string { return &s }

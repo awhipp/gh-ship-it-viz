@@ -80,7 +80,7 @@ describe("OverviewView", () => {
     renderView(client);
 
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/overview", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/api/overview");
   });
 
   it("does not re-render unchanged repository rows when another field of the overview changes", async () => {

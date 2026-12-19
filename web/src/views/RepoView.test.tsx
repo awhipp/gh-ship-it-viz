@@ -139,7 +139,7 @@ describe("RepoView", () => {
     renderView(client);
 
     expect(screen.getByText("alpha")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets");
   });
 
   it("does not re-render stage groups when a refetch returns unchanged data", async () => {

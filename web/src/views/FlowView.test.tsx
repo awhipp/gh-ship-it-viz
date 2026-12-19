@@ -203,7 +203,7 @@ describe("FlowView", () => {
     renderView(client);
 
     expect(within(issueList()).getByText("#12 Build")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets/flows/alpha", expect.anything());
+    expect(fetchMock).toHaveBeenCalledWith("/api/repos/acme/widgets/flows/alpha");
   });
 
   it("does not re-render the issue list when a refetch returns unchanged data", async () => {
