@@ -1864,3 +1864,260 @@ func TestRecordActivityAndSubscribeWakePausedPoller(t *testing.T) {
 		waitUntil(t, "poll after NextPollAt elapses", func() bool { return runner.polls.Load() == pollsBefore+1 })
 	})
 }
+
+func TestManualRefreshOverviewForcesImmediatePoll(t *testing.T) {
+	t.Run("wakes paused poller even when data is fresh", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pollsBefore := runner.polls.Load()
+
+		completed := clk.Now().Add(-10 * time.Second)
+		nextPoll := clk.Now().Add(50 * time.Second)
+		p.mu.Lock()
+		p.snap.PollCompletedAt = &completed
+		p.snap.NextPollAt = &nextPoll
+		p.mu.Unlock()
+
+		res := p.ManualRefresh("overview", "", "")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(overview) = %+v, want Found=true RateLimited=false", res)
+		}
+		if p.Snapshot().Paused {
+			t.Fatal("ManualRefresh(overview) did not clear Paused")
+		}
+		waitUntil(t, "forced poll while paused and fresh", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+
+	t.Run("interrupts inter-poll wait when data is fresh", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				<-ctx.Done()
+				return false
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		<-waits
+		pollsBefore := runner.polls.Load()
+
+		res := p.ManualRefresh("overview", "", "")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(overview) = %+v, want Found=true RateLimited=false", res)
+		}
+		waitUntil(t, "forced poll during inter-poll wait", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+}
+
+func TestManualRefreshRepoAndFlowBypassFreshnessAndSettledSkipping(t *testing.T) {
+	initialIssues := `[
+		{"number": 1, "title": "[alpha] Spec", "url": "https://github.com/acme/app/issues/1", "body": "## Source\n- **Branch**: feat/alpha\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 2, "title": "[done] Spec", "url": "https://github.com/acme/app/issues/2", "body": "## Source\n- **Branch**: feat/done\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "COMPLETED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+	updatedIssues := `[
+		{"number": 1, "title": "[alpha] Spec", "url": "https://github.com/acme/app/issues/1", "body": "## Source\n- **Branch**: feat/alpha\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "NOT_PLANNED", "blockedBy": {"nodes": [], "totalCount": 0}},
+		{"number": 2, "title": "[done] Spec", "url": "https://github.com/acme/app/issues/2", "body": "## Source\n- **Branch**: feat/done\n", "labels": [{"name": "ship-it:spec"}, {"name": "ship-it:validated"}, {"name": "ship-it:reviewed"}], "state": "CLOSED", "stateReason": "NOT_PLANNED", "blockedBy": {"nodes": [], "totalCount": 0}}
+	]`
+
+	t.Run("flow scope forces only targeted settled flow within 60s", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		r := &mixedRepoRunner{issues: initialIssues, prs: "[]"}
+		p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		p.poll(context.Background())
+
+		r.mu.Lock()
+		r.issues = updatedIssues
+		r.specNums = nil
+		r.prBranches = nil
+		r.phase1Calls = 0
+		r.mu.Unlock()
+
+		// Only 1 second elapsed (well inside scopedMaxAge=60s).
+		clk.now = clk.now.Add(time.Second)
+		res := p.ManualRefresh("flow", "acme/app", "alpha")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(flow) = %+v, want Found=true RateLimited=false", res)
+		}
+		p.wg.Wait()
+
+		r.mu.Lock()
+		phase1Calls := r.phase1Calls
+		specNums := append([]int(nil), r.specNums...)
+		r.mu.Unlock()
+		if phase1Calls != 1 {
+			t.Fatalf("Phase 1 calls = %d, want 1", phase1Calls)
+		}
+		sawAlpha := false
+		for _, num := range specNums {
+			if num == 1 {
+				sawAlpha = true
+			}
+			if num == 2 {
+				t.Errorf("untargeted settled sibling spec 2 was reread: specNums=%v", specNums)
+			}
+		}
+		if !sawAlpha {
+			t.Errorf("targeted settled spec 1 was not reread: specNums=%v", specNums)
+		}
+		if got := findFlow(t, p.Snapshot(), "acme/app/alpha").SpecStateReason; got != "NOT_PLANNED" {
+			t.Errorf("alpha SpecStateReason = %q, want NOT_PLANNED", got)
+		}
+		if got := findFlow(t, p.Snapshot(), "acme/app/done").SpecStateReason; got != "COMPLETED" {
+			t.Errorf("done SpecStateReason = %q, want preserved COMPLETED", got)
+		}
+	})
+
+	t.Run("repo scope forces all settled flows within 60s", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		r := &mixedRepoRunner{issues: initialIssues, prs: "[]"}
+		p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		p.poll(context.Background())
+
+		r.mu.Lock()
+		r.issues = updatedIssues
+		r.specNums = nil
+		r.prBranches = nil
+		r.phase1Calls = 0
+		r.mu.Unlock()
+
+		clk.now = clk.now.Add(time.Second)
+		res := p.ManualRefresh("repo", "acme/app", "")
+		if !res.Found || res.RateLimited {
+			t.Fatalf("ManualRefresh(repo) = %+v, want Found=true RateLimited=false", res)
+		}
+		p.wg.Wait()
+
+		if got := findFlow(t, p.Snapshot(), "acme/app/alpha").SpecStateReason; got != "NOT_PLANNED" {
+			t.Errorf("alpha SpecStateReason = %q, want NOT_PLANNED", got)
+		}
+		if got := findFlow(t, p.Snapshot(), "acme/app/done").SpecStateReason; got != "NOT_PLANNED" {
+			t.Errorf("done SpecStateReason = %q, want NOT_PLANNED", got)
+		}
+	})
+}
+
+func TestManualRefreshUnknownTargetRateLimitAndInflightDedup(t *testing.T) {
+	t.Run("unknown target returns Found false when ready", func(t *testing.T) {
+		p, _, _, _ := newRepoFixture(t)
+		if res := p.ManualRefresh("repo", "acme/missing", ""); res.Found {
+			t.Errorf("ManualRefresh(missing repo) = %+v, want Found=false", res)
+		}
+		if res := p.ManualRefresh("flow", "acme/api", "missing"); res.Found {
+			t.Errorf("ManualRefresh(missing flow) = %+v, want Found=false", res)
+		}
+	})
+
+	t.Run("unknown target returns Found true when pending", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		p := New(Config{Runner: &fakeRunner{}, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		if res := p.ManualRefresh("repo", "acme/api", ""); !res.Found || res.RateLimited {
+			t.Errorf("ManualRefresh(pending repo) = %+v, want Found=true RateLimited=false", res)
+		}
+		if res := p.ManualRefresh("flow", "acme/api", "flow-a"); !res.Found || res.RateLimited {
+			t.Errorf("ManualRefresh(pending flow) = %+v, want Found=true RateLimited=false", res)
+		}
+	})
+
+	t.Run("rate-limit gate returns RateLimited and RetryAt", func(t *testing.T) {
+		p, rl, clk, _ := newRepoFixture(t)
+		retryAt := clk.Now().Add(45 * time.Second)
+		p.mu.Lock()
+		p.retryAt = retryAt
+		p.mu.Unlock()
+
+		for _, tc := range []struct {
+			scope, repo, slug string
+		}{
+			{"overview", "", ""},
+			{"repo", "acme/api", ""},
+			{"flow", "acme/api", "flow-a"},
+		} {
+			res := p.ManualRefresh(tc.scope, tc.repo, tc.slug)
+			if !res.Found || !res.RateLimited || !res.RetryAt.Equal(retryAt) {
+				t.Errorf("ManualRefresh(%s) = %+v, want Found=true RateLimited=true RetryAt=%v", tc.scope, res, retryAt)
+			}
+		}
+		if n := rl.allCalls(); n != 0 {
+			t.Errorf("calls while rate-limited = %d, want 0", n)
+		}
+	})
+
+	t.Run("inflight dedup skips starting duplicate forced read", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		rl := newReadLogRunner(&fakeRunner{})
+		p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+		p.poll(context.Background())
+		rl.reset()
+
+		rl.mu.Lock()
+		rl.holdRepo = "acme/api"
+		rl.started = make(chan struct{}, 4)
+		rl.gate = make(chan struct{})
+		rl.mu.Unlock()
+
+		if res := p.ManualRefresh("repo", "acme/api", ""); !res.Found || res.RateLimited {
+			t.Fatalf("first ManualRefresh = %+v, want Found=true RateLimited=false", res)
+		}
+		<-rl.started
+
+		if res := p.ManualRefresh("flow", "acme/api", "flow-a"); !res.Found || res.RateLimited {
+			t.Fatalf("second ManualRefresh = %+v, want Found=true RateLimited=false", res)
+		}
+		close(rl.gate)
+		p.wg.Wait()
+
+		if got := rl.count("acme/api"); got != 1 {
+			t.Errorf("acme/api read count = %d, want 1 (inflight dedup)", got)
+		}
+	})
+}

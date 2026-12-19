@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +34,7 @@ type Source interface {
 	snapshot.Source
 	RefreshRepo(ctx context.Context, repo string) bool
 	RefreshFlow(ctx context.Context, repo, slug string) bool
+	ManualRefresh(scope, repo, slug string) snapshot.RefreshResult
 	Subscribe() (<-chan snapshot.Event, func())
 	RecordActivity()
 }
@@ -145,7 +148,57 @@ func Handler(src Source, ui fs.FS) http.Handler {
 		}
 		writeJSONWithETag(w, r, snapshot.BuildFlow(f, s))
 	})
+	mux.HandleFunc("POST /api/refresh", func(w http.ResponseWriter, r *http.Request) {
+		src.RecordActivity()
+		q := r.URL.Query()
+		scope := q.Get("scope")
+		repo := q.Get("repo")
+		slug := q.Get("slug")
+		switch scope {
+		case "overview":
+			repo = ""
+			slug = ""
+		case "repo":
+			if !validRepoParam(repo) {
+				http.Error(w, "invalid repo parameter", http.StatusBadRequest)
+				return
+			}
+			slug = ""
+		case "flow":
+			if !validRepoParam(repo) || slug == "" {
+				http.Error(w, "invalid repo or slug parameter", http.StatusBadRequest)
+				return
+			}
+		default:
+			http.Error(w, "invalid scope parameter", http.StatusBadRequest)
+			return
+		}
+		res := src.ManualRefresh(scope, repo, slug)
+		if !res.Found {
+			http.NotFound(w, r)
+			return
+		}
+		if res.RateLimited {
+			secs := int(math.Ceil(time.Until(res.RetryAt).Seconds()))
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(struct {
+				RetryAt string `json:"retryAt"`
+			}{RetryAt: res.RetryAt.UTC().Format(time.RFC3339)})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
 	return securityMiddleware(mux)
+}
+
+func validRepoParam(repo string) bool {
+	owner, name, ok := strings.Cut(repo, "/")
+	return ok && owner != "" && name != "" && !strings.Contains(name, "/")
 }
 
 func securityMiddleware(next http.Handler) http.Handler {

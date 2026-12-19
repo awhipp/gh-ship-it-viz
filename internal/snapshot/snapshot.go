@@ -162,6 +162,13 @@ type Source interface {
 	Snapshot() Snapshot
 }
 
+// RefreshResult describes the outcome of a manual refresh request.
+type RefreshResult struct {
+	Found       bool
+	RateLimited bool
+	RetryAt     time.Time
+}
+
 // Pending is the Source used before the first poll completes.
 type Pending struct{}
 

@@ -43,9 +43,13 @@ Each level has its own URL, and opening one loads it directly. A repository or f
 ## Polling
 
 - The overview re-reads at the `--interval` rate.
-- The repository and flow views re-read their own flows every 60 seconds while they are open. They stop when you leave the page.
-- Each flow read is cached. A settled flow (merged or closed, with no open pull request) is re-read only when its discovery data changes. Unchanged unsettled repositories are checked with a lightweight probe and receive a full read on change or every 10 minutes.
-- A GitHub rate-limit error pauses reads for every level at once. Each page keeps its last data, shows the rate-limit banner with the next poll time, and makes no GitHub calls until that time.
+- The repository and flow views return immediately from the latest snapshot and schedule a background re-read when cached data is older than 60 seconds.
+- Each flow read is cached in memory and persisted per GitHub login at `<user cache dir>/gh-ship-it-viz/<login>/cache-v1.json` (versioned JSON written atomically with mode `0600`, excluding credentials). Missing, unreadable, corrupt, or wrong-version cache files are ignored.
+- A settled flow (merged or closed, with no open pull request) is re-read only when its discovery data changes. Unchanged unsettled repositories are checked with a lightweight probe and receive a full read on change or every 10 minutes.
+- Open pages receive live updates over `/api/events` (server-sent events) as background reads finish, and fall back to interval polling if the event stream fails or drops.
+- After 5 minutes with no API requests and no open event stream, polling pauses without calling GitHub. The next visit, API request, or event stream connection wakes it and resumes immediately when data is older than the poll interval.
+- The header Refresh button triggers an immediate refresh for the current view (`overview`, `repo`, or `flow`), bypassing both the 60-second threshold and settled-flow skipping.
+- A GitHub rate-limit error pauses reads for every level at once. Each page keeps its last data, shows the rate-limit banner with the next poll time, disables Refresh with a countdown, and makes no GitHub calls until that time.
 
 ## Drift banner
 

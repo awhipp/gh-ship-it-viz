@@ -104,6 +104,12 @@ func (c *flowCache) needsReread(k discovery.Key, discovered []discovery.Issue) b
 // partitionRepo builds a flow.RepoRequest for repo and returns the keys requiring a reread.
 // Cached settled flows with no ReadError and unchanged discovery stamps are placed in SkipSlugs.
 func (c *flowCache) partitionRepo(repo string, keys []discovery.Key, discovered map[discovery.Key][]discovery.Issue) (flow.RepoRequest, []discovery.Key) {
+	return c.partitionRepoForce(repo, keys, discovered, nil)
+}
+
+// partitionRepoForce builds a flow.RepoRequest for repo and returns the keys requiring a reread.
+// Keys present in forceKeys are never placed in SkipSlugs and are always reread.
+func (c *flowCache) partitionRepoForce(repo string, keys []discovery.Key, discovered map[discovery.Key][]discovery.Issue, forceKeys map[discovery.Key]bool) (flow.RepoRequest, []discovery.Key) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	req := flow.RepoRequest{
@@ -113,13 +119,15 @@ func (c *flowCache) partitionRepo(repo string, keys []discovery.Key, discovered 
 	var active []discovery.Key
 	for _, k := range keys {
 		req.Slugs = append(req.Slugs, k.Slug)
-		entry, ok := c.entries[k]
-		if ok && entry.settled && entry.flow.ReadError == "" && stampsEqual(entry.stamps, buildStamps(discovered[k])) {
-			if req.SkipSlugs == nil {
-				req.SkipSlugs = map[string]bool{}
+		if !forceKeys[k] {
+			entry, ok := c.entries[k]
+			if ok && entry.settled && entry.flow.ReadError == "" && stampsEqual(entry.stamps, buildStamps(discovered[k])) {
+				if req.SkipSlugs == nil {
+					req.SkipSlugs = map[string]bool{}
+				}
+				req.SkipSlugs[k.Slug] = true
+				continue
 			}
-			req.SkipSlugs[k.Slug] = true
-			continue
 		}
 		active = append(active, k)
 	}

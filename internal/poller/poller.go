@@ -52,6 +52,8 @@ type Poller struct {
 	activeSSE int
 	// wake interrupts idle pause or inter-poll wait when client activity resumes polling.
 	wake chan struct{}
+	// forceWake bypasses the freshness check after an explicit overview manual refresh. Guarded by mu.
+	forceWake bool
 	// bgCtx is the context owned by Run for background scoped reads. Guarded by mu.
 	bgCtx context.Context
 	// stopped prevents new background scoped reads once Run begins shutting down. Guarded by mu.
@@ -242,6 +244,8 @@ func (p *Poller) Run(ctx context.Context) {
 			}
 			p.mu.Lock()
 			now := p.cfg.Now()
+			force := p.forceWake
+			p.forceWake = false
 			stale := p.dataStaleLocked(now)
 			var next time.Time
 			if p.snap.NextPollAt != nil {
@@ -253,7 +257,7 @@ func (p *Poller) Run(ctx context.Context) {
 				next = p.retryAt
 			}
 			p.mu.Unlock()
-			if !stale {
+			if !force && !stale {
 				if waitDur := next.Sub(now); waitDur > 0 {
 					if _, ok := p.waitWithWake(ctx, waitDur); !ok {
 						return
@@ -265,6 +269,9 @@ func (p *Poller) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		p.mu.Lock()
+		p.forceWake = false
+		p.mu.Unlock()
 		start := p.cfg.Now()
 		limited := p.poll(ctx)
 		next := nextStart(start, p.cfg.Now(), p.cfg.Interval)
@@ -336,12 +343,80 @@ func (p *Poller) RefreshFlow(ctx context.Context, repo, slug string) bool {
 	return p.refreshScope(ctx, func(k discovery.Key) bool { return k.Repository == repo && k.Slug == slug })
 }
 
+// ManualRefresh triggers an immediate refresh for scope ("overview", "repo", or "flow").
+// For "repo" and "flow", it returns Found: false when state is ready and no discovered key matches.
+// While the rate-limit gate is closed, it returns RateLimited: true with RetryAt without starting a read.
+func (p *Poller) ManualRefresh(scope, repo, slug string) snapshot.RefreshResult {
+	switch scope {
+	case "overview":
+		p.mu.Lock()
+		if p.cfg.Now().Before(p.retryAt) {
+			retryAt := p.retryAt
+			p.mu.Unlock()
+			return snapshot.RefreshResult{Found: true, RateLimited: true, RetryAt: retryAt}
+		}
+		p.forceWake = true
+		if p.snap.Paused {
+			p.snap.Paused = false
+			p.bumpAndNotifyLocked()
+		}
+		p.signalWake()
+		p.mu.Unlock()
+		return snapshot.RefreshResult{Found: true}
+	case "repo":
+		return p.manualRefreshScope(func(k discovery.Key) bool { return k.Repository == repo })
+	case "flow":
+		return p.manualRefreshScope(func(k discovery.Key) bool { return k.Repository == repo && k.Slug == slug })
+	default:
+		return snapshot.RefreshResult{}
+	}
+}
+
+func (p *Poller) manualRefreshScope(scope func(discovery.Key) bool) snapshot.RefreshResult {
+	p.mu.Lock()
+	var repo string
+	var scopeKeys []discovery.Key
+	for _, k := range p.found.Keys {
+		if scope(k) {
+			repo = k.Repository
+			scopeKeys = append(scopeKeys, k)
+		}
+	}
+	if len(scopeKeys) == 0 {
+		found := p.snap.State != snapshot.StateReady
+		retryAt := p.retryAt
+		rateLimited := found && p.cfg.Now().Before(retryAt)
+		p.mu.Unlock()
+		return snapshot.RefreshResult{Found: found, RateLimited: rateLimited, RetryAt: retryAt}
+	}
+	if p.cfg.Now().Before(p.retryAt) {
+		retryAt := p.retryAt
+		p.mu.Unlock()
+		return snapshot.RefreshResult{Found: true, RateLimited: true, RetryAt: retryAt}
+	}
+	if p.stopped || p.bgCtx.Err() != nil {
+		p.mu.Unlock()
+		return snapshot.RefreshResult{Found: true}
+	}
+	if _, ok := p.inflight[repo]; ok {
+		p.mu.Unlock()
+		return snapshot.RefreshResult{Found: true}
+	}
+	forceKeys := make(map[discovery.Key]bool, len(scopeKeys))
+	for _, k := range scopeKeys {
+		forceKeys[k] = true
+	}
+	p.scheduleScopeReadLocked(repo, forceKeys)
+	p.mu.Unlock()
+	return snapshot.RefreshResult{Found: true}
+}
+
 // refreshScope schedules a background read for the repository matching scope when any flow in scope
 // is due and returns immediately. It reports whether any discovered flow matches.
 func (p *Poller) refreshScope(_ context.Context, scope func(discovery.Key) bool) bool {
 	p.mu.Lock()
 	var repo string
-	var scopeKeys, repoKeys []discovery.Key
+	var scopeKeys []discovery.Key
 	for _, k := range p.found.Keys {
 		if scope(k) {
 			repo = k.Repository
@@ -375,6 +450,15 @@ func (p *Poller) refreshScope(_ context.Context, scope func(discovery.Key) bool)
 		p.mu.Unlock()
 		return true
 	}
+	p.scheduleScopeReadLocked(repo, nil)
+	p.mu.Unlock()
+	return true
+}
+
+// scheduleScopeReadLocked reserves repo in inflight, marks its flows refreshing, publishes a version
+// bump, and launches a detached background batch read. Caller holds mu.
+func (p *Poller) scheduleScopeReadLocked(repo string, forceKeys map[discovery.Key]bool) {
+	var repoKeys []discovery.Key
 	for _, k := range p.found.Keys {
 		if k.Repository == repo {
 			repoKeys = append(repoKeys, k)
@@ -384,15 +468,13 @@ func (p *Poller) refreshScope(_ context.Context, scope func(discovery.Key) bool)
 	for _, k := range repoKeys {
 		issues[k] = p.found.Issues[k]
 	}
-	req, active := p.cache.partitionRepo(repo, repoKeys, issues)
+	req, active := p.cache.partitionRepoForce(repo, repoKeys, issues, forceKeys)
 	r := &repoRead{done: make(chan struct{})}
 	p.inflight[repo] = r
 	p.setRepoRefreshingLocked(repo, true)
 	p.bumpAndNotifyLocked()
 	bgCtx := p.bgCtx
 	p.wg.Add(1)
-	p.mu.Unlock()
-
 	go func() {
 		defer p.wg.Done()
 		p.executeRepoBatch(bgCtx, []repoBatchItem{{
@@ -403,7 +485,6 @@ func (p *Poller) refreshScope(_ context.Context, scope func(discovery.Key) bool)
 			read:   r,
 		}}, false)
 	}()
-	return true
 }
 
 // nextStart returns one interval after the previous start, or now when that moment has passed.

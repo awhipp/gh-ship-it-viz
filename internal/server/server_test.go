@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -147,6 +148,8 @@ type staticSource struct {
 	flowKnown     bool
 	flowRefreshed *string
 	activityCount *int
+	manualResult  *snapshot.RefreshResult
+	manualCall    *string
 }
 
 func (s staticSource) Snapshot() snapshot.Snapshot { return s.snap }
@@ -163,6 +166,16 @@ func (s staticSource) RefreshFlow(_ context.Context, repo, slug string) bool {
 		*s.flowRefreshed = repo + "/" + slug
 	}
 	return s.flowKnown
+}
+
+func (s staticSource) ManualRefresh(scope, repo, slug string) snapshot.RefreshResult {
+	if s.manualCall != nil {
+		*s.manualCall = scope + "|" + repo + "|" + slug
+	}
+	if s.manualResult != nil {
+		return *s.manualResult
+	}
+	return snapshot.RefreshResult{Found: true}
 }
 
 func (s staticSource) Subscribe() (<-chan snapshot.Event, func()) {
@@ -197,7 +210,10 @@ func (s *eventSource) Snapshot() snapshot.Snapshot {
 
 func (s *eventSource) RefreshRepo(context.Context, string) bool         { return false }
 func (s *eventSource) RefreshFlow(context.Context, string, string) bool { return false }
-func (s *eventSource) RecordActivity()                                  {}
+func (s *eventSource) ManualRefresh(string, string, string) snapshot.RefreshResult {
+	return snapshot.RefreshResult{Found: true}
+}
+func (s *eventSource) RecordActivity() {}
 
 func (s *eventSource) Subscribe() (<-chan snapshot.Event, func()) {
 	ch := make(chan snapshot.Event, 4)
@@ -1226,4 +1242,126 @@ func TestEventsWakesPausedPollerAndTracksPresence(t *testing.T) {
 	if !p.Snapshot().Paused {
 		t.Error("poller did not pause 5 minutes after SSE disconnect")
 	}
+}
+
+func TestManualRefreshEndpoint(t *testing.T) {
+	t.Run("202 dispatch for overview, repo, and flow and records activity", func(t *testing.T) {
+		tests := []struct {
+			query string
+			want  string
+		}{
+			{"?scope=overview", "overview||"},
+			{"?scope=repo&repo=acme%2Fapi", "repo|acme/api|"},
+			{"?scope=flow&repo=acme%2Fapi&slug=alpha", "flow|acme/api|alpha"},
+		}
+		for _, tt := range tests {
+			var gotCall string
+			activity := 0
+			src := staticSource{
+				snap:          snapshot.Snapshot{State: snapshot.StateReady},
+				manualCall:    &gotCall,
+				activityCount: &activity,
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/refresh"+tt.query, nil)
+			Handler(src, testUI).ServeHTTP(rec, req)
+			if rec.Code != http.StatusAccepted {
+				t.Errorf("POST /api/refresh%s status = %d, want 202", tt.query, rec.Code)
+			}
+			if gotCall != tt.want {
+				t.Errorf("POST /api/refresh%s call = %q, want %q", tt.query, gotCall, tt.want)
+			}
+			if activity != 1 {
+				t.Errorf("POST /api/refresh%s activity = %d, want 1", tt.query, activity)
+			}
+		}
+	})
+
+	t.Run("400 for invalid scope or missing/malformed repo or slug", func(t *testing.T) {
+		queries := []string{
+			"",
+			"?scope=unknown",
+			"?scope=repo",
+			"?scope=repo&repo=acme",
+			"?scope=repo&repo=/api",
+			"?scope=repo&repo=acme/",
+			"?scope=repo&repo=acme/api/extra",
+			"?scope=flow",
+			"?scope=flow&repo=acme/api",
+			"?scope=flow&repo=acme&slug=alpha",
+			"?scope=flow&repo=acme/api&slug=",
+		}
+		for _, q := range queries {
+			activity := 0
+			src := staticSource{
+				snap:          snapshot.Snapshot{State: snapshot.StateReady},
+				activityCount: &activity,
+			}
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/refresh"+q, nil)
+			Handler(src, testUI).ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("POST /api/refresh%s status = %d, want 400", q, rec.Code)
+			}
+			if activity != 1 {
+				t.Errorf("POST /api/refresh%s activity = %d, want 1", q, activity)
+			}
+		}
+	})
+
+	t.Run("404 when target is unknown while ready", func(t *testing.T) {
+		res := snapshot.RefreshResult{Found: false}
+		src := staticSource{
+			snap:         snapshot.Snapshot{State: snapshot.StateReady},
+			manualResult: &res,
+		}
+		for _, q := range []string{"?scope=repo&repo=acme/missing", "?scope=flow&repo=acme/api&slug=missing"} {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/refresh"+q, nil)
+			Handler(src, testUI).ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("POST /api/refresh%s status = %d, want 404", q, rec.Code)
+			}
+		}
+	})
+
+	t.Run("429 with integer Retry-After and JSON retryAt when rate-limited", func(t *testing.T) {
+		retryAt := time.Now().UTC().Add(30 * time.Second).Truncate(time.Second)
+		res := snapshot.RefreshResult{Found: true, RateLimited: true, RetryAt: retryAt}
+		src := staticSource{
+			snap:         snapshot.Snapshot{State: snapshot.StateReady},
+			manualResult: &res,
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/refresh?scope=overview", nil)
+		Handler(src, testUI).ServeHTTP(rec, req)
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("status = %d, want 429", rec.Code)
+		}
+		retryAfterHeader := rec.Header().Get("Retry-After")
+		secs, err := strconv.Atoi(retryAfterHeader)
+		if err != nil || secs < 1 || secs > 31 {
+			t.Errorf("Retry-After = %q, want integer in [1, 31]", retryAfterHeader)
+		}
+		var body struct {
+			RetryAt string `json:"retryAt"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode 429 body: %v", err)
+		}
+		if body.RetryAt != retryAt.Format(time.RFC3339) {
+			t.Errorf("retryAt = %q, want %q", body.RetryAt, retryAt.Format(time.RFC3339))
+		}
+	})
+
+	t.Run("403 on cross-site POST", func(t *testing.T) {
+		src := staticSource{snap: snapshot.Snapshot{State: snapshot.StateReady}}
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/refresh?scope=overview", nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		rec := httptest.NewRecorder()
+		Handler(src, testUI).ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("cross-site POST /api/refresh status = %d, want 403", rec.Code)
+		}
+	})
 }
