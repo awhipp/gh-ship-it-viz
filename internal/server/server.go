@@ -27,12 +27,13 @@ func Listen() (net.Listener, error) {
 	return net.Listen("tcp", "127.0.0.1:0")
 }
 
-// Source supplies the snapshot, subscribes to version updates, and refreshes the flows of one repository or one flow when a request for it arrives.
+// Source supplies the snapshot, subscribes to version updates, records client activity, and refreshes the flows of one repository or one flow when a request for it arrives.
 type Source interface {
 	snapshot.Source
 	RefreshRepo(ctx context.Context, repo string) bool
 	RefreshFlow(ctx context.Context, repo, slug string) bool
 	Subscribe() (<-chan snapshot.Event, func())
+	RecordActivity()
 }
 
 // unbuiltPage is served until the web app is built into the embedded directory.
@@ -65,6 +66,7 @@ func Handler(src Source, ui fs.FS) http.Handler {
 		w.Write(body)
 	})
 	mux.HandleFunc("GET /api/overview", func(w http.ResponseWriter, r *http.Request) {
+		src.RecordActivity()
 		writeJSONWithETag(w, r, snapshot.BuildOverview(src.Snapshot()))
 	})
 	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +117,7 @@ func Handler(src Source, ui fs.FS) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /api/repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		src.RecordActivity()
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		known := src.RefreshRepo(r.Context(), repo)
 		s := src.Snapshot()
@@ -125,6 +128,7 @@ func Handler(src Source, ui fs.FS) http.Handler {
 		writeJSONWithETag(w, r, snapshot.BuildRepo(repo, s.Flows, s))
 	})
 	mux.HandleFunc("GET /api/repos/{owner}/{repo}/flows/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		src.RecordActivity()
 		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
 		slug := r.PathValue("slug")
 		known := src.RefreshFlow(r.Context(), repo, slug)

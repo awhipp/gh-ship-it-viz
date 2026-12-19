@@ -146,6 +146,7 @@ type staticSource struct {
 	refreshed     *string
 	flowKnown     bool
 	flowRefreshed *string
+	activityCount *int
 }
 
 func (s staticSource) Snapshot() snapshot.Snapshot { return s.snap }
@@ -168,6 +169,12 @@ func (s staticSource) Subscribe() (<-chan snapshot.Event, func()) {
 	return make(chan snapshot.Event), func() {}
 }
 
+func (s staticSource) RecordActivity() {
+	if s.activityCount != nil {
+		*s.activityCount++
+	}
+}
+
 type eventSource struct {
 	mu           sync.Mutex
 	snap         snapshot.Snapshot
@@ -188,8 +195,9 @@ func (s *eventSource) Snapshot() snapshot.Snapshot {
 	return s.snap
 }
 
-func (s *eventSource) RefreshRepo(context.Context, string) bool        { return false }
+func (s *eventSource) RefreshRepo(context.Context, string) bool         { return false }
 func (s *eventSource) RefreshFlow(context.Context, string, string) bool { return false }
+func (s *eventSource) RecordActivity()                                  {}
 
 func (s *eventSource) Subscribe() (<-chan snapshot.Event, func()) {
 	ch := make(chan snapshot.Event, 4)
@@ -995,5 +1003,227 @@ func TestScopedEndpointsReturnImmediatelyWhileGitHubHangs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAPIGetEndpointsRecordActivity(t *testing.T) {
+	stage := "Plan"
+	calls := 0
+	src := staticSource{
+		known:         true,
+		flowKnown:     true,
+		activityCount: &calls,
+		snap: snapshot.Snapshot{
+			State:        snapshot.StateReady,
+			Repositories: []string{"acme/api"},
+			Flows: []snapshot.Flow{{
+				Key:        "acme/api/flow-a",
+				Repository: "acme/api",
+				Slug:       "flow-a",
+				Stage:      &stage,
+				Badges:     []snapshot.Badge{},
+				Artifacts:  []snapshot.Artifact{},
+			}},
+		},
+	}
+	h := Handler(src, testUI)
+	endpoints := []string{
+		"/api/overview",
+		"/api/repos/acme/api",
+		"/api/repos/acme/api/flows/flow-a",
+	}
+	for i, ep := range endpoints {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", ep, rec.Code)
+		}
+		if calls != i+1 {
+			t.Errorf("after GET %s activity count = %d, want %d", ep, calls, i+1)
+		}
+	}
+}
+
+func TestAPIGetEndpointsClearPausedPoller(t *testing.T) {
+	endpoints := []string{
+		"/api/overview",
+		"/api/repos/acme/api",
+		"/api/repos/acme/api/flows/flow-a",
+	}
+	for _, ep := range endpoints {
+		t.Run(ep, func(t *testing.T) {
+			var mu sync.Mutex
+			cur := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+			clock := func() time.Time {
+				mu.Lock()
+				defer mu.Unlock()
+				return cur
+			}
+			advance := func(d time.Duration) {
+				mu.Lock()
+				cur = cur.Add(d)
+				mu.Unlock()
+			}
+			runner := &blockingFlowRunner{
+				hold:    make(chan struct{}),
+				started: make(chan struct{}, 1),
+			}
+			p := poller.New(poller.Config{
+				Runner:   runner,
+				Login:    "octocat",
+				Interval: 60 * time.Second,
+				Now:      clock,
+				Wait: func(ctx context.Context, d time.Duration) bool {
+					advance(d)
+					return ctx.Err() == nil
+				},
+			})
+			runCtx, cancelRun := context.WithCancel(context.Background())
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				p.Run(runCtx)
+			}()
+			defer func() {
+				cancelRun()
+				<-runDone
+			}()
+
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) && !p.Snapshot().Paused {
+				time.Sleep(time.Millisecond)
+			}
+			if !p.Snapshot().Paused {
+				t.Fatal("poller did not enter paused state")
+			}
+
+			rec := httptest.NewRecorder()
+			Handler(p, testUI).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+ep, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want 200", ep, rec.Code)
+			}
+			if p.Snapshot().Paused {
+				t.Errorf("GET %s left poller paused, want paused=false", ep)
+			}
+		})
+	}
+}
+
+func TestEventsWakesPausedPollerAndTracksPresence(t *testing.T) {
+	var mu sync.Mutex
+	cur := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		cur = cur.Add(d)
+		mu.Unlock()
+	}
+	runner := &blockingFlowRunner{
+		hold:    make(chan struct{}),
+		started: make(chan struct{}, 1),
+	}
+	waits := make(chan time.Duration, 32)
+	releaseWait := make(chan struct{}, 32)
+	p := poller.New(poller.Config{
+		Runner:   runner,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clock,
+		Wait: func(ctx context.Context, d time.Duration) bool {
+			waits <- d
+			select {
+			case <-ctx.Done():
+				return false
+			case <-releaseWait:
+				advance(d)
+				return true
+			}
+		},
+	})
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		p.Run(runCtx)
+	}()
+	defer func() {
+		cancelRun()
+		<-runDone
+	}()
+
+	// Drive 5 waits (5 minutes) with no SSE open so the poller pauses.
+	for i := 0; i < 5; i++ {
+		<-waits
+		releaseWait <- struct{}{}
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && !p.Snapshot().Paused {
+		time.Sleep(time.Millisecond)
+	}
+	if !p.Snapshot().Paused {
+		t.Fatal("poller did not pause after 5 minutes with no SSE stream")
+	}
+
+	srv := httptest.NewServer(Handler(p, testUI))
+	defer srv.Close()
+	sseCtx, cancelSSE := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(sseCtx, http.MethodGet, srv.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		cancelSSE()
+		t.Fatalf("GET /api/events: %v", err)
+	}
+	defer resp.Body.Close()
+
+	reader := bufio.NewReader(resp.Body)
+	line, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read initial SSE event: %v", err)
+	}
+	var ev snapshot.Event
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+		t.Fatalf("decode initial SSE event: %v", err)
+	}
+	if ev.Paused {
+		t.Errorf("initial SSE event paused = true, want false after connecting")
+	}
+
+	// While SSE stays open, advancing 6 more minutes must not pause.
+	for i := 0; i < 6; i++ {
+		<-waits
+		if p.Snapshot().Paused {
+			t.Fatalf("poller paused while SSE stream was open at iteration %d", i)
+		}
+		releaseWait <- struct{}{}
+	}
+
+	// Close SSE; the 5-minute countdown restarts from disconnect time.
+	cancelSSE()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	waitsAfterDisconnect := 0
+	disconnectDeadline := time.Now().Add(2 * time.Second)
+	for waitsAfterDisconnect < 10 && time.Now().Before(disconnectDeadline) {
+		if p.Snapshot().Paused {
+			break
+		}
+		select {
+		case <-waits:
+			waitsAfterDisconnect++
+			releaseWait <- struct{}{}
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if waitsAfterDisconnect < 5 {
+		t.Errorf("waits after SSE disconnect = %d, want at least 5 before pausing", waitsAfterDisconnect)
+	}
+	if !p.Snapshot().Paused {
+		t.Error("poller did not pause 5 minutes after SSE disconnect")
 	}
 }

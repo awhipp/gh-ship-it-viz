@@ -127,6 +127,8 @@ func TestRunBacksOffAfterRateLimit(t *testing.T) {
 				return ok
 			}
 			p := New(Config{Runner: r, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: wait})
+			_, unsub := p.Subscribe()
+			defer unsub()
 
 			p.Run(ctx)
 

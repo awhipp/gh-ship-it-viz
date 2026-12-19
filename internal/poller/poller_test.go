@@ -1424,3 +1424,443 @@ func TestPollEarlyReturnErrorsResetProgressToIdle(t *testing.T) {
 		}
 	})
 }
+
+type syncClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *syncClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *syncClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+type countingRunner struct {
+	base  ghrunner.Runner
+	polls atomic.Int32
+	onOrg func()
+}
+
+func (r *countingRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
+	if len(args) >= 2 && args[0] == "api" && args[1] != "graphql" && args[1] != "rate_limit" {
+		if r.onOrg != nil {
+			r.onOrg()
+		}
+	}
+	if len(args) >= 2 && args[0] == "api" && args[1] == "graphql" {
+		if graphqlPhase(graphqlVars(args)["query"]) == "discovery" {
+			r.polls.Add(1)
+		}
+	}
+	return r.base.Run(ctx, args...)
+}
+
+func waitUntil(t *testing.T, label string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", label)
+}
+
+func TestRunPausesAfterIdleTimeoutAndMakesNoGitHubCalls(t *testing.T) {
+	clk := &syncClock{now: t0}
+	runner := &countingRunner{base: &fakeRunner{}}
+	waits := make(chan time.Duration, 16)
+	releaseWait := make(chan struct{}, 16)
+	p := New(Config{
+		Runner:   runner,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clk.Now,
+		Wait: func(ctx context.Context, d time.Duration) bool {
+			waits <- d
+			select {
+			case <-ctx.Done():
+				return false
+			case <-releaseWait:
+				clk.Advance(d)
+				return true
+			}
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	var versionBeforePause int
+	for i := 0; i < 5; i++ {
+		d := <-waits
+		if d != 60*time.Second {
+			t.Fatalf("wait %d = %v, want 60s", i, d)
+		}
+		versionBeforePause = p.Snapshot().Version
+		releaseWait <- struct{}{}
+	}
+
+	waitUntil(t, "poller paused", func() bool { return p.Snapshot().Paused })
+	snap := p.Snapshot()
+	if snap.Version <= versionBeforePause {
+		t.Errorf("paused version = %d, want > %d", snap.Version, versionBeforePause)
+	}
+	pollsAtPause := runner.polls.Load()
+	if pollsAtPause != 5 {
+		t.Errorf("polls at pause = %d, want 5", pollsAtPause)
+	}
+
+	// Advancing time further while paused must make zero additional GitHub calls.
+	clk.Advance(30 * time.Minute)
+	time.Sleep(20 * time.Millisecond)
+	if got := runner.polls.Load(); got != pollsAtPause {
+		t.Errorf("polls while paused = %d, want %d", got, pollsAtPause)
+	}
+	if !p.Snapshot().Paused {
+		t.Error("poller unexpectedly cleared paused state without activity")
+	}
+}
+
+func TestRunStaysActiveWhileSSEOpen(t *testing.T) {
+	clk := &syncClock{now: t0}
+	runner := &countingRunner{base: &fakeRunner{}}
+	p := New(Config{
+		Runner:   runner,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clk.Now,
+		Wait: func(ctx context.Context, d time.Duration) bool {
+			clk.Advance(d)
+			return ctx.Err() == nil
+		},
+	})
+	_, unsub1 := p.Subscribe()
+	_, unsub2 := p.Subscribe()
+	defer unsub2()
+
+	var waitCount atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cfg.Wait = func(ctx context.Context, d time.Duration) bool {
+		clk.Advance(d)
+		n := waitCount.Add(1)
+		if n == 6 {
+			// Closing one of two streams keeps the poller active.
+			unsub1()
+		}
+		if n == 12 {
+			cancel()
+		}
+		return ctx.Err() == nil
+	}
+	p.Run(ctx)
+
+	if p.Snapshot().Paused {
+		t.Error("poller paused while at least one SSE stream remained open")
+	}
+	if got := runner.polls.Load(); got != 12 {
+		t.Errorf("polls = %d, want 12", got)
+	}
+}
+
+func TestSSEDisconnectStartsIdleTimerFromDisconnectTime(t *testing.T) {
+	clk := &syncClock{now: t0}
+	runner := &countingRunner{base: &fakeRunner{}}
+	waits := make(chan time.Duration, 32)
+	releaseWait := make(chan struct{}, 32)
+	p := New(Config{
+		Runner:   runner,
+		Login:    "octocat",
+		Interval: 60 * time.Second,
+		Now:      clk.Now,
+		Wait: func(ctx context.Context, d time.Duration) bool {
+			waits <- d
+			select {
+			case <-ctx.Done():
+				return false
+			case <-releaseWait:
+				clk.Advance(d)
+				return true
+			}
+		},
+	})
+	_, unsub := p.Subscribe()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// Stay active for 8 minutes while SSE is open.
+	for i := 0; i < 8; i++ {
+		<-waits
+		if p.Snapshot().Paused {
+			t.Fatalf("poller paused while SSE was open at minute %d", i)
+		}
+		releaseWait <- struct{}{}
+	}
+	<-waits
+	disconnectAt := clk.Now()
+	unsub()
+	p.mu.Lock()
+	gotLast := p.lastActivity
+	p.mu.Unlock()
+	if !gotLast.Equal(disconnectAt) {
+		t.Fatalf("lastActivity after disconnect = %v, want %v", gotLast, disconnectAt)
+	}
+
+	// Still active at 4m59s after disconnect.
+	clk.Advance(4*time.Minute + 59*time.Second)
+	p.mu.Lock()
+	stillActive := !p.isIdleLocked(clk.Now())
+	p.mu.Unlock()
+	if !stillActive {
+		t.Error("isIdleLocked at 4m59s after disconnect = true, want false")
+	}
+
+	// Idle at 5m00s after disconnect.
+	clk.Advance(time.Second)
+	releaseWait <- struct{}{}
+	waitUntil(t, "poller paused 5m after disconnect", func() bool { return p.Snapshot().Paused })
+}
+
+func TestRecordActivityAndSubscribeWakePausedPoller(t *testing.T) {
+	t.Run("stale data wakes immediately via RecordActivity", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pausedVer := p.Snapshot().Version
+		pollsBefore := runner.polls.Load()
+
+		clk.Advance(2 * time.Minute)
+		p.RecordActivity()
+		if p.Snapshot().Paused {
+			t.Fatal("RecordActivity did not clear Paused immediately")
+		}
+		if p.Snapshot().Version <= pausedVer {
+			t.Errorf("version after RecordActivity = %d, want > %d", p.Snapshot().Version, pausedVer)
+		}
+		waitUntil(t, "immediate poll after wake", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+
+	t.Run("stale data wakes immediately via Subscribe", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pollsBefore := runner.polls.Load()
+
+		clk.Advance(2 * time.Minute)
+		ch, unsub := p.Subscribe()
+		defer unsub()
+		if p.Snapshot().Paused {
+			t.Fatal("Subscribe did not clear Paused immediately")
+		}
+		select {
+		case ev := <-ch:
+			if ev.Paused {
+				t.Errorf("wake event paused = true, want false")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected wake event on subscriber channel")
+		}
+		waitUntil(t, "immediate poll after Subscribe wake", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+
+	t.Run("nil PollCompletedAt wakes immediately", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		enteredWait := make(chan struct{}, 1)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, _ time.Duration) bool {
+				select {
+				case enteredWait <- struct{}{}:
+				default:
+				}
+				<-ctx.Done()
+				return false
+			},
+		})
+		p.mu.Lock()
+		p.lastActivity = t0.Add(-idleTimeout)
+		p.mu.Unlock()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		waitUntil(t, "paused with nil PollCompletedAt", func() bool { return p.Snapshot().Paused })
+		if got := runner.polls.Load(); got != 0 {
+			t.Fatalf("polls before wake = %d, want 0", got)
+		}
+		if p.Snapshot().PollCompletedAt != nil {
+			t.Fatalf("PollCompletedAt = %v, want nil", p.Snapshot().PollCompletedAt)
+		}
+
+		p.RecordActivity()
+		waitUntil(t, "first poll after wake", func() bool { return runner.polls.Load() == 1 })
+		<-enteredWait
+	})
+
+	t.Run("fresh data waits until NextPollAt instead of polling early", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		runner := &countingRunner{base: &fakeRunner{}}
+		waits := make(chan time.Duration, 16)
+		releaseWait := make(chan struct{}, 16)
+		p := New(Config{
+			Runner:   runner,
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait: func(ctx context.Context, d time.Duration) bool {
+				waits <- d
+				select {
+				case <-ctx.Done():
+					return false
+				case <-releaseWait:
+					clk.Advance(d)
+					return true
+				}
+			},
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+
+		for i := 0; i < 5; i++ {
+			<-waits
+			releaseWait <- struct{}{}
+		}
+		waitUntil(t, "paused", func() bool { return p.Snapshot().Paused })
+		pollsBefore := runner.polls.Load()
+
+		completed := clk.Now().Add(-30 * time.Second)
+		nextPoll := clk.Now().Add(30 * time.Second)
+		p.mu.Lock()
+		p.snap.PollCompletedAt = &completed
+		p.snap.NextPollAt = &nextPoll
+		p.mu.Unlock()
+
+		p.RecordActivity()
+		if p.Snapshot().Paused {
+			t.Fatal("RecordActivity did not clear Paused")
+		}
+		select {
+		case gotWait := <-waits:
+			if gotWait != 30*time.Second {
+				t.Errorf("fresh-wake wait = %v, want 30s until NextPollAt", gotWait)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected poller to wait until NextPollAt for fresh data")
+		}
+		if got := runner.polls.Load(); got != pollsBefore {
+			t.Fatalf("polled early while data was fresh: polls = %d, want %d", got, pollsBefore)
+		}
+
+		releaseWait <- struct{}{}
+		waitUntil(t, "poll after NextPollAt elapses", func() bool { return runner.polls.Load() == pollsBefore+1 })
+	})
+}

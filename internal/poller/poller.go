@@ -16,6 +16,9 @@ import (
 // scopedMaxAge is how old a cached read must be before a scoped request reads its flow again.
 const scopedMaxAge = 60 * time.Second
 
+// idleTimeout is how long the poller waits with no SSE streams and no API activity before pausing.
+const idleTimeout = 5 * time.Minute
+
 // Config holds the inputs for a Poller. Nil Now and Wait use the real clock.
 type Config struct {
 	Runner    ghrunner.Runner
@@ -32,7 +35,7 @@ type Poller struct {
 	cache      *flowCache
 	ownerCache *discovery.OwnerCache
 	mu         sync.Mutex
-	snap  snapshot.Snapshot
+	snap       snapshot.Snapshot
 	// found is the latest discovery result. Guarded by mu.
 	found discovery.Result
 	// inflight holds the read running for each repository. Guarded by mu.
@@ -43,6 +46,12 @@ type Poller struct {
 	retryAt time.Time
 	// subscribers receives coalesced events on each snapshot publish. Guarded by mu.
 	subscribers map[chan snapshot.Event]struct{}
+	// lastActivity records the latest API request or SSE connect/disconnect time. Guarded by mu.
+	lastActivity time.Time
+	// activeSSE counts open SSE subscriptions. Guarded by mu.
+	activeSSE int
+	// wake interrupts idle pause or inter-poll wait when client activity resumes polling.
+	wake chan struct{}
 	// bgCtx is the context owned by Run for background scoped reads. Guarded by mu.
 	bgCtx context.Context
 	// stopped prevents new background scoped reads once Run begins shutting down. Guarded by mu.
@@ -87,14 +96,16 @@ func New(cfg Config) *Poller {
 	}
 	snap.IntervalSeconds = int(cfg.Interval / time.Second)
 	return &Poller{
-		cfg:         cfg,
-		cache:       cache,
-		ownerCache:  ownerCache,
-		snap:        snap,
-		found:       found,
-		inflight:    map[string]*repoRead{},
-		subscribers: map[chan snapshot.Event]struct{}{},
-		bgCtx:       context.Background(),
+		cfg:          cfg,
+		cache:        cache,
+		ownerCache:   ownerCache,
+		snap:         snap,
+		found:        found,
+		inflight:     map[string]*repoRead{},
+		subscribers:  map[chan snapshot.Event]struct{}{},
+		lastActivity: cfg.Now(),
+		wake:         make(chan struct{}, 1),
+		bgCtx:        context.Background(),
 	}
 }
 
@@ -110,6 +121,45 @@ func (p *Poller) saveCache() {
 	_ = saveDiskCache(p.cfg.CachePath, dc)
 }
 
+// RecordActivity updates the last client activity timestamp and wakes the poller when paused.
+func (p *Poller) RecordActivity() {
+	p.mu.Lock()
+	p.recordActivityLocked()
+	p.mu.Unlock()
+}
+
+// recordActivityLocked updates lastActivity and clears paused state, waking Run if paused.
+// Caller holds mu.
+func (p *Poller) recordActivityLocked() {
+	p.lastActivity = p.cfg.Now()
+	if p.snap.Paused {
+		p.snap.Paused = false
+		p.bumpAndNotifyLocked()
+		p.signalWake()
+	}
+}
+
+func (p *Poller) signalWake() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Poller) isIdleLocked(now time.Time) bool {
+	return p.activeSSE == 0 && now.Sub(p.lastActivity) >= idleTimeout
+}
+
+func (p *Poller) isIdle() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.isIdleLocked(p.cfg.Now())
+}
+
+func (p *Poller) dataStaleLocked(now time.Time) bool {
+	return p.snap.PollCompletedAt == nil || now.Sub(*p.snap.PollCompletedAt) >= p.cfg.Interval
+}
+
 // Subscribe registers a listener that receives coalesced snapshot events on each publish.
 // The returned unsubscribe function is idempotent and removes the subscriber cleanly.
 func (p *Poller) Subscribe() (<-chan snapshot.Event, func()) {
@@ -119,12 +169,16 @@ func (p *Poller) Subscribe() (<-chan snapshot.Event, func()) {
 		p.subscribers = map[chan snapshot.Event]struct{}{}
 	}
 	p.subscribers[ch] = struct{}{}
+	p.activeSSE++
+	p.recordActivityLocked()
 	p.mu.Unlock()
 	var once sync.Once
 	unsubscribe := func() {
 		once.Do(func() {
 			p.mu.Lock()
 			delete(p.subscribers, ch)
+			p.activeSSE--
+			p.lastActivity = p.cfg.Now()
 			p.mu.Unlock()
 		})
 	}
@@ -182,6 +236,35 @@ func (p *Poller) Run(ctx context.Context) {
 		p.wg.Wait()
 	}()
 	for ctx.Err() == nil {
+		if woken := p.pauseIfIdle(ctx); woken {
+			if ctx.Err() != nil {
+				return
+			}
+			p.mu.Lock()
+			now := p.cfg.Now()
+			stale := p.dataStaleLocked(now)
+			var next time.Time
+			if p.snap.NextPollAt != nil {
+				next = *p.snap.NextPollAt
+			} else if p.snap.PollCompletedAt != nil {
+				next = p.snap.PollCompletedAt.Add(p.cfg.Interval)
+			}
+			if p.retryAt.After(next) {
+				next = p.retryAt
+			}
+			p.mu.Unlock()
+			if !stale {
+				if waitDur := next.Sub(now); waitDur > 0 {
+					if _, ok := p.waitWithWake(ctx, waitDur); !ok {
+						return
+					}
+				}
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		start := p.cfg.Now()
 		limited := p.poll(ctx)
 		next := nextStart(start, p.cfg.Now(), p.cfg.Interval)
@@ -192,9 +275,50 @@ func (p *Poller) Run(ctx context.Context) {
 		p.snap.NextPollAt = &next
 		p.bumpAndNotifyLocked()
 		p.mu.Unlock()
-		if !p.cfg.Wait(ctx, next.Sub(p.cfg.Now())) {
+		if p.isIdle() {
+			continue
+		}
+		if _, ok := p.waitWithWake(ctx, next.Sub(p.cfg.Now())); !ok {
 			return
 		}
+	}
+}
+
+func (p *Poller) pauseIfIdle(ctx context.Context) bool {
+	p.mu.Lock()
+	if !p.isIdleLocked(p.cfg.Now()) {
+		p.mu.Unlock()
+		return false
+	}
+	p.snap.Paused = true
+	p.bumpAndNotifyLocked()
+	p.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-p.wake:
+		return true
+	}
+}
+
+func (p *Poller) waitWithWake(ctx context.Context, d time.Duration) (woken bool, ok bool) {
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() {
+		done <- p.cfg.Wait(waitCtx, d)
+	}()
+	select {
+	case <-ctx.Done():
+		cancel()
+		<-done
+		return false, false
+	case <-p.wake:
+		cancel()
+		<-done
+		return true, ctx.Err() == nil
+	case cont := <-done:
+		return false, cont && ctx.Err() == nil
 	}
 }
 
