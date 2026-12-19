@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awhipp/gh-ship-it-viz/internal/discovery"
 	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
@@ -2120,4 +2121,219 @@ func TestManualRefreshUnknownTargetRateLimitAndInflightDedup(t *testing.T) {
 			t.Errorf("acme/api read count = %d, want 1 (inflight dedup)", got)
 		}
 	})
+}
+
+func TestReadReposMarksCachedFlowsRefreshing(t *testing.T) {
+	t.Run("cached poll sets refreshing with version bump, keeps scoped callers consistent, and clears on completion", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		fr := &fakeRunner{probeChanged: true}
+		rl := newReadLogRunner(fr)
+		p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+		p.poll(context.Background())
+		rl.reset()
+
+		events, unsub := p.Subscribe()
+		defer unsub()
+
+		rl.mu.Lock()
+		rl.holdRepo = "acme/api"
+		rl.started = make(chan struct{}, 1)
+		rl.gate = make(chan struct{})
+		rl.mu.Unlock()
+
+		beforeVer := p.Snapshot().Version
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.poll(context.Background())
+		}()
+
+		<-rl.started
+		mid := p.Snapshot()
+		if mid.Version != beforeVer+4 {
+			t.Errorf("mid-poll version = %d, want %d (owners, discovery, reading, refreshing)", mid.Version, beforeVer+4)
+		}
+		flowA := findFlow(t, mid, "acme/api/flow-a")
+		if !flowA.Refreshing {
+			t.Errorf("acme/api/flow-a refreshing = false while readRepos holds batch, want true")
+		}
+		if f := findFlow(t, mid, "octocat/tools/flow-b"); f.Refreshing {
+			t.Errorf("octocat/tools/flow-b refreshing = true for settled skipped repo, want false")
+		}
+		repoDoc := snapshot.BuildRepo("acme/api", []snapshot.Flow{flowA}, mid)
+		if len(repoDoc.Groups) == 0 || len(repoDoc.Groups[0].Flows) == 0 || !repoDoc.Groups[0].Flows[0].Refreshing {
+			t.Errorf("BuildRepo(acme/api) refreshing card missing or false: doc=%+v", repoDoc)
+		}
+		flowDoc := snapshot.BuildFlow(flowA, mid)
+		if !flowDoc.Refreshing {
+			t.Errorf("BuildFlow(acme/api, flow-a) refreshing = false, want true")
+		}
+		select {
+		case ev := <-events:
+			if ev.Version != mid.Version {
+				t.Errorf("broadcast event version = %d, want %d", ev.Version, mid.Version)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for refreshing broadcast event")
+		}
+
+		if !p.RefreshRepo(context.Background(), "acme/api") {
+			t.Error("RefreshRepo(acme/api) = false while inflight, want true")
+		}
+		if !p.RefreshFlow(context.Background(), "acme/api", "flow-a") {
+			t.Error("RefreshFlow(acme/api, flow-a) = false while inflight, want true")
+		}
+		if res := p.ManualRefresh("repo", "acme/api", ""); !res.Found || res.RateLimited {
+			t.Errorf("ManualRefresh(repo, acme/api) = %+v while inflight, want Found=true RateLimited=false", res)
+		}
+		if f := findFlow(t, p.Snapshot(), "acme/api/flow-a"); !f.Refreshing {
+			t.Error("acme/api/flow-a refreshing = false after scoped calls during inflight poll read, want true")
+		}
+
+		close(rl.gate)
+		<-done
+
+		if got := rl.count("acme/api"); got != 1 {
+			t.Errorf("acme/api read count = %d, want 1", got)
+		}
+		after := p.Snapshot()
+		if after.Version <= mid.Version {
+			t.Errorf("final version = %d, want > %d", after.Version, mid.Version)
+		}
+		for _, f := range after.Flows {
+			if f.Refreshing {
+				t.Errorf("flow %s refreshing = true after poll finished, want false", f.Key)
+			}
+		}
+	})
+
+	t.Run("cold start emits no extra version bump for unread placeholders", func(t *testing.T) {
+		clk := &syncClock{now: t0}
+		rl := newReadLogRunner(&fakeRunner{})
+		rl.holdRepo = "acme/api"
+		rl.started = make(chan struct{}, 1)
+		rl.gate = make(chan struct{})
+		p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+
+		beforeVer := p.Snapshot().Version
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.poll(context.Background())
+		}()
+
+		<-rl.started
+		mid := p.Snapshot()
+		if mid.Version != beforeVer+3 {
+			t.Errorf("cold-start mid-poll version = %d, want %d (no extra bump from readRepos)", mid.Version, beforeVer+3)
+		}
+		for _, f := range mid.Flows {
+			if !f.Refreshing || !f.Unread {
+				t.Errorf("cold-start flow %s = (refreshing=%v unread=%v), want (true, true)", f.Key, f.Refreshing, f.Unread)
+			}
+		}
+
+		close(rl.gate)
+		<-done
+
+		after := p.Snapshot()
+		if after.Version <= mid.Version {
+			t.Errorf("cold-start final version = %d, want > %d", after.Version, mid.Version)
+		}
+		for _, f := range after.Flows {
+			if f.Refreshing {
+				t.Errorf("cold-start flow %s refreshing = true after poll finished, want false", f.Key)
+			}
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		err    error
+		cancel bool
+	}{
+		{name: "error", err: errors.New("gh api graphql: boom")},
+		{name: "rate limit", err: errors.New("gh api graphql: API rate limit exceeded")},
+		{name: "cancel", cancel: true},
+	} {
+		t.Run("clears refreshing with version bump on "+tc.name, func(t *testing.T) {
+			clk := &syncClock{now: t0}
+			fr := &fakeRunner{}
+			rl := newReadLogRunner(fr)
+			p := New(Config{Runner: rl, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now})
+			p.poll(context.Background())
+			rl.reset()
+
+			if tc.err != nil {
+				fr.flowErrRepo = "acme/api"
+				fr.flowErr = tc.err
+				fr.rateLimitJSON = fmt.Sprintf(`{"resources":{"core":{"remaining":0,"reset":%d}}}`, t0.Add(10*time.Minute).Unix())
+			}
+
+			rl.mu.Lock()
+			rl.holdRepo = "acme/api"
+			rl.started = make(chan struct{}, 1)
+			rl.gate = make(chan struct{})
+			rl.mu.Unlock()
+
+			events, unsub := p.Subscribe()
+			defer unsub()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			beforeVer := p.Snapshot().Version
+			p.mu.Lock()
+			keys := append([]discovery.Key(nil), p.found.Keys...)
+			issues := p.found.Issues
+			p.mu.Unlock()
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				p.readRepos(ctx, keys, issues, map[string]bool{"acme/api": true})
+			}()
+
+			<-rl.started
+			mid := p.Snapshot()
+			if mid.Version != beforeVer+1 {
+				t.Errorf("mid version = %d, want %d", mid.Version, beforeVer+1)
+			}
+			if f := findFlow(t, mid, "acme/api/flow-a"); !f.Refreshing {
+				t.Errorf("acme/api/flow-a refreshing = false while readRepos holds batch, want true")
+			}
+			if f := findFlow(t, mid, "octocat/tools/flow-b"); f.Refreshing {
+				t.Errorf("octocat/tools/flow-b refreshing = true for unselected repo, want false")
+			}
+			select {
+			case ev := <-events:
+				if ev.Version != mid.Version {
+					t.Errorf("start event version = %d, want %d", ev.Version, mid.Version)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for refreshing-start event")
+			}
+
+			if tc.cancel {
+				cancel()
+			}
+			close(rl.gate)
+			<-done
+
+			after := p.Snapshot()
+			if after.Version <= mid.Version {
+				t.Errorf("end version = %d, want > %d", after.Version, mid.Version)
+			}
+			if f := findFlow(t, after, "acme/api/flow-a"); f.Refreshing {
+				t.Errorf("acme/api/flow-a refreshing = true after %s, want false", tc.name)
+			}
+			select {
+			case ev := <-events:
+				if ev.Version <= mid.Version {
+					t.Errorf("end event version = %d, want > %d", ev.Version, mid.Version)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("timed out waiting for refreshing-end event")
+			}
+		})
+	}
 }

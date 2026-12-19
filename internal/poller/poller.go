@@ -746,11 +746,18 @@ func (p *Poller) readRepos(ctx context.Context, keys []discovery.Key, issues map
 		if len(chunk) > flow.MaxRepoAliases {
 			chunk = chunk[:flow.MaxRepoAliases]
 		}
+		markedRefreshing := false
 		for i := range chunk {
 			r := &repoRead{done: make(chan struct{})}
 			chunk[i].read = r
 			p.inflight[chunk[i].repo] = r
 			attempted[chunk[i].repo] = true
+			if p.setRepoRefreshingLocked(chunk[i].repo, true) {
+				markedRefreshing = true
+			}
+		}
+		if markedRefreshing {
+			p.bumpAndNotifyLocked()
 		}
 		p.mu.Unlock()
 		if limitErr := p.executeRepoBatch(ctx, chunk, true); limitErr != nil {
