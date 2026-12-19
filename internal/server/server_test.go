@@ -17,6 +17,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
+	"github.com/awhipp/gh-ship-it-viz/internal/poller"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 )
 
@@ -765,3 +767,233 @@ func TestEventsStreamsInitialUpdatesHeartbeatAndCleansUp(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+type blockingFlowRunner struct {
+	mu           sync.Mutex
+	blockIssues  bool
+	hold         chan struct{}
+	started      chan struct{}
+	finished     chan struct{}
+	calls        int
+	ctxErrOnExit error
+}
+
+func (r *blockingFlowRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
+	if len(args) >= 2 && args[0] == "api" && args[1] != "graphql" {
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	}
+	query := ""
+	for i := 0; i+1 < len(args); i++ {
+		if (args[i] == "-f" || args[i] == "--raw-field") && strings.HasPrefix(args[i+1], "query=") {
+			query = strings.TrimPrefix(args[i+1], "query=")
+			break
+		}
+	}
+	switch {
+	case strings.Contains(query, ": search("):
+		body := `{
+			"data": {
+				"c0": {"issueCount": 1, "pageInfo": {"hasNextPage": false, "endCursor": ""}, "nodes": [{
+					"number": 11,
+					"title": "[flow-a] Spec",
+					"url": "https://github.com/acme/api/issues/11",
+					"state": "OPEN",
+					"updatedAt": "2026-01-01T00:00:00Z",
+					"repository": {"nameWithOwner": "acme/api"},
+					"labels": {"nodes": [{"name": "ship-it:spec"}]}
+				}]}
+			}
+		}`
+		return ghrunner.Result{Stdout: []byte(body)}, nil
+	case strings.Contains(query, "issues(first:"):
+		r.mu.Lock()
+		r.calls++
+		block := r.blockIssues
+		hold := r.hold
+		started := r.started
+		r.mu.Unlock()
+		if block {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			select {
+			case <-hold:
+			case <-ctx.Done():
+				r.mu.Lock()
+				r.ctxErrOnExit = ctx.Err()
+				r.mu.Unlock()
+				return ghrunner.Result{}, ctx.Err()
+			}
+			r.mu.Lock()
+			r.ctxErrOnExit = ctx.Err()
+			r.mu.Unlock()
+			if r.finished != nil {
+				close(r.finished)
+			}
+		}
+		body := `{
+			"data": {
+				"r0": {
+					"issues": {
+						"pageInfo": {"hasNextPage": false, "endCursor": ""},
+						"nodes": [{
+							"number": 11,
+							"title": "[flow-a] Spec",
+							"url": "https://github.com/acme/api/issues/11",
+							"body": "## Source\n- **Branch**: feat/flow-a\n",
+							"labels": {"nodes": [{"name": "ship-it:spec"}]},
+							"state": "OPEN",
+							"stateReason": "",
+							"blockedBy": {"nodes": [], "totalCount": 0}
+						}]
+					}
+				}
+			}
+		}`
+		return ghrunner.Result{Stdout: []byte(body)}, nil
+	case strings.Contains(query, "issue(number:"):
+		body := `{
+			"data": {
+				"s0": {
+					"issue": {
+						"body": "## Source\n- **Branch**: feat/flow-a\n"
+					}
+				}
+			}
+		}`
+		return ghrunner.Result{Stdout: []byte(body)}, nil
+	case strings.Contains(query, "pullRequests(headRefName:"):
+		body := `{
+			"data": {
+				"p0": {
+					"pullRequests": {"nodes": []}
+				}
+			}
+		}`
+		return ghrunner.Result{Stdout: []byte(body)}, nil
+	default:
+		return ghrunner.Result{}, fmt.Errorf("unexpected gh args: %v", args)
+	}
+}
+
+func TestScopedEndpointsReturnImmediatelyWhileGitHubHangs(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	cur := now
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		cur = cur.Add(d)
+		mu.Unlock()
+	}
+
+	tests := []struct {
+		name string
+		path string
+	}{
+		{name: "repo endpoint", path: "/api/repos/acme/api"},
+		{name: "flow endpoint", path: "/api/repos/acme/api/flows/flow-a"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			runner := &blockingFlowRunner{
+				hold:     make(chan struct{}),
+				started:  make(chan struct{}, 1),
+				finished: make(chan struct{}),
+			}
+			inWait := make(chan struct{})
+			p := poller.New(poller.Config{
+				Runner:   runner,
+				Login:    "octocat",
+				Interval: 60 * time.Second,
+				Now:      clock,
+				Wait: func(ctx context.Context, _ time.Duration) bool {
+					select {
+					case <-inWait:
+					default:
+						close(inWait)
+					}
+					<-ctx.Done()
+					return false
+				},
+			})
+			runCtx, cancelRun := context.WithCancel(context.Background())
+			runDone := make(chan struct{})
+			go func() {
+				defer close(runDone)
+				p.Run(runCtx)
+			}()
+			<-inWait
+
+			// Make the cached flow stale (> 60s) and block subsequent GitHub issue reads.
+			advance(61 * time.Second)
+			runner.mu.Lock()
+			runner.blockIssues = true
+			runner.mu.Unlock()
+
+			h := Handler(p, testUI)
+			reqCtx, cancelReq := context.WithCancel(context.Background())
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080"+tt.path, nil).WithContext(reqCtx)
+			rec := httptest.NewRecorder()
+
+			start := time.Now()
+			h.ServeHTTP(rec, req)
+			elapsed := time.Since(start)
+			cancelReq()
+
+			if elapsed >= 100*time.Millisecond {
+				t.Fatalf("GET %s took %v, want < 100ms while GitHub blocks", tt.path, elapsed)
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want 200", tt.path, rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), `"refreshing":true`) {
+				t.Fatalf("GET %s body = %s, want refreshing:true", tt.path, rec.Body.String())
+			}
+
+			select {
+			case <-runner.started:
+			case <-time.After(time.Second):
+				t.Fatalf("background GitHub read did not start for %s", tt.path)
+			}
+
+			// Verify canceling the HTTP request context did not abort the background read.
+			select {
+			case <-runner.finished:
+				t.Fatalf("background read exited early after HTTP request cancel")
+			case <-time.After(15 * time.Millisecond):
+			}
+			close(runner.hold)
+			select {
+			case <-runner.finished:
+			case <-time.After(time.Second):
+				t.Fatalf("background read did not finish after releasing hold")
+			}
+			cancelRun()
+			select {
+			case <-runDone:
+			case <-time.After(time.Second):
+				t.Fatalf("poller.Run did not exit cleanly after canceling runCtx")
+			}
+
+			runner.mu.Lock()
+			ctxErr := runner.ctxErrOnExit
+			runner.mu.Unlock()
+			if ctxErr != nil {
+				t.Errorf("background read saw ctx error %v after HTTP request cancel, want nil", ctxErr)
+			}
+
+			for _, f := range p.Snapshot().Flows {
+				if f.Repository == "acme/api" && f.Refreshing {
+					t.Errorf("flow %s still refreshing after background read finished", f.Key)
+				}
+			}
+		})
+	}
+}
