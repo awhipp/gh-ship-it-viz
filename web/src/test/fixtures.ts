@@ -4,6 +4,7 @@ const envelope = {
   version: 1,
   progress: { phase: "idle" as const, done: 0, total: 0 },
   paused: false,
+  pollCompletedAt: "2026-12-18T10:00:00Z" as string | null,
   banner: "",
   bannerKind: "",
   nextPollAt: null,
@@ -19,11 +20,11 @@ export function repoFixture(overrides: Partial<RepoDocument> = {}): RepoDocument
     groups: [
       {
         stage: "Implement",
-        flows: [{ slug: "alpha", badges: [{ text: "PR open" }], readError: "" }],
+        flows: [{ slug: "alpha", badges: [{ text: "PR open" }], readError: "", refreshing: false }],
       },
       {
         stage: "Review",
-        flows: [{ slug: "beta", badges: [], readError: "gh: rate limited" }],
+        flows: [{ slug: "beta", badges: [], readError: "gh: rate limited", refreshing: false }],
       },
     ],
     ...overrides,
@@ -34,7 +35,6 @@ export function overviewFixture(overrides: Partial<Overview> = {}): Overview {
   return {
     state: "ready",
     intervalSeconds: 30,
-    pollCompletedAt: "2026-12-18T10:00:00Z",
     ...envelope,
     nextPollAt: "2026-12-18T10:00:30Z",
     owners: ["acme"],
@@ -69,6 +69,7 @@ export function flowFixture(overrides: Partial<FlowDocument> = {}): FlowDocument
     stage: "Implement",
     badges: [],
     readError: "",
+    refreshing: false,
     totals: {
       closed: 1,
       open: 2,

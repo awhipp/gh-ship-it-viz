@@ -1,6 +1,6 @@
 import type { Blocker, StageGroup } from "../api/types";
 
-const stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Merged/Closed", "Unknown"];
+const stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Merged/Closed", "Loading", "Unknown"];
 
 export function stageNames(byStage: Record<string, number>): string[] {
   return stageOrder.filter((stage) => byStage[stage] > 0);

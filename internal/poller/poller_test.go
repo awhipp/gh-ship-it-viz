@@ -805,8 +805,16 @@ func TestPollStopsSubsequentBatchChunkAfterRateLimit(t *testing.T) {
 	if !p.gateClosed() {
 		t.Error("gateClosed() = false, want shared gate closed")
 	}
-	if len(got.Flows) != 0 {
-		t.Errorf("flows = %+v, want unread flows omitted after aborted chunk 1", got.Flows)
+	if len(got.Flows) != 25 {
+		t.Fatalf("flows len = %d, want 25 retained unread placeholders after aborted chunk 1", len(got.Flows))
+	}
+	for _, f := range got.Flows {
+		if f.Stage != nil || f.ReadError != "" || !f.Unread || f.Refreshing {
+			t.Errorf("flow %s = (stage=%v readError=%q unread=%v refreshing=%v), want (nil, \"\", true, false)", f.Key, f.Stage, f.ReadError, f.Unread, f.Refreshing)
+		}
+	}
+	if got.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", got.Progress)
 	}
 }
 
@@ -846,8 +854,16 @@ func TestPollRateLimitOmitsUnreadFlow(t *testing.T) {
 	}
 
 	got := p.Snapshot()
-	if len(got.Flows) != 0 {
-		t.Errorf("flows = %+v, want all flows in aborted chunk omitted", got.Flows)
+	if len(got.Flows) != 2 {
+		t.Fatalf("flows len = %d, want 2 retained unread placeholders in aborted chunk", len(got.Flows))
+	}
+	for _, f := range got.Flows {
+		if f.Stage != nil || f.ReadError != "" || !f.Unread || f.Refreshing {
+			t.Errorf("flow %s = (stage=%v readError=%q unread=%v refreshing=%v), want (nil, \"\", true, false)", f.Key, f.Stage, f.ReadError, f.Unread, f.Refreshing)
+		}
+	}
+	if got.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", got.Progress)
 	}
 	if got.BannerKind != snapshot.BannerRateLimit {
 		t.Errorf("bannerKind = %q, want %q", got.BannerKind, snapshot.BannerRateLimit)
@@ -1106,4 +1122,305 @@ func TestSubscribeCoalescesNonBlockingAndUnsubscribesCleanly(t *testing.T) {
 	default:
 		t.Error("active subscriber did not receive event after sibling unsubscribed")
 	}
+}
+
+type progressRunner struct {
+	mu            sync.Mutex
+	base          ghrunner.Runner
+	onPhase       func(phase string)
+	failOwners    error
+	failDiscovery error
+	failProbe     error
+	chunkCalls    int
+	issueErrRepos map[string]error
+	repoCount     int
+	releaseIssues chan struct{}
+	enteredIssues chan struct{}
+	enterOnce     sync.Once
+}
+
+func (r *progressRunner) Run(ctx context.Context, args ...string) (ghrunner.Result, error) {
+	if args[0] == "api" && args[1] != "graphql" && args[1] != "rate_limit" {
+		if r.onPhase != nil {
+			r.onPhase("owners")
+		}
+		if r.failOwners != nil {
+			return ghrunner.Result{}, r.failOwners
+		}
+		return ghrunner.Result{Stdout: []byte("acme\n")}, nil
+	}
+	if args[0] == "api" && args[1] == "graphql" {
+		phase := graphqlPhase(graphqlVars(args)["query"])
+		if r.onPhase != nil {
+			r.onPhase(phase)
+		}
+		switch phase {
+		case "discovery":
+			if r.failDiscovery != nil {
+				return ghrunner.Result{}, r.failDiscovery
+			}
+			if r.repoCount > 0 {
+				body, err := repoSearchGraphQLJSON(r.repoCount)
+				if err != nil {
+					return ghrunner.Result{}, err
+				}
+				return ghrunner.Result{Stdout: body}, nil
+			}
+		case "probe":
+			if r.failProbe != nil {
+				return ghrunner.Result{}, r.failProbe
+			}
+		case "issues":
+			r.mu.Lock()
+			r.chunkCalls++
+			r.mu.Unlock()
+			if r.enteredIssues != nil {
+				r.enterOnce.Do(func() { close(r.enteredIssues) })
+			}
+			if r.releaseIssues != nil {
+				select {
+				case <-r.releaseIssues:
+				case <-ctx.Done():
+					return ghrunner.Result{}, ctx.Err()
+				}
+			}
+			if r.repoCount > 0 || len(r.issueErrRepos) > 0 {
+				return respondIssuesBatch(parseIssueAliases(args), func(repo string) ([]byte, *ghrunner.GraphQLError, error) {
+					if err := r.issueErrRepos[repo]; err != nil {
+						return nil, &ghrunner.GraphQLError{Type: "INTERNAL", Message: err.Error()}, nil
+					}
+					if r.repoCount > 0 {
+						return []byte("[]"), nil, nil
+					}
+					if repo == "acme/api" {
+						return issuesFullJSON, nil, nil
+					}
+					return issuesClosedJSON, nil, nil
+				})
+			}
+		}
+	}
+	return r.base.Run(ctx, args...)
+}
+
+func TestPollColdStartPhasesAndProgressivePlaceholders(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	enteredIssues := make(chan struct{})
+	releaseIssues := make(chan struct{})
+	var p *Poller
+	var seen []snapshot.Progress
+
+	pr := &progressRunner{
+		base:          &fakeRunner{clock: clk},
+		enteredIssues: enteredIssues,
+		releaseIssues: releaseIssues,
+		onPhase: func(phase string) {
+			if p != nil && (phase == "owners" || phase == "discovery" || phase == "issues") {
+				seen = append(seen, p.Snapshot().Progress)
+			}
+		},
+	}
+	p = New(Config{Runner: pr, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.poll(context.Background())
+	}()
+
+	<-enteredIssues
+	mid := p.Snapshot()
+	if mid.State != snapshot.StateReady {
+		t.Fatalf("mid-poll state = %q, want %q", mid.State, snapshot.StateReady)
+	}
+	if want := []string{"acme/api", "octocat/tools"}; !reflect.DeepEqual(mid.Repositories, want) {
+		t.Errorf("mid-poll repositories = %v, want %v", mid.Repositories, want)
+	}
+	if mid.Progress != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 0, Total: 2}) {
+		t.Errorf("mid-poll progress = %+v, want reading 0/2", mid.Progress)
+	}
+	if len(mid.Flows) != 2 {
+		t.Fatalf("mid-poll flows len = %d, want 2", len(mid.Flows))
+	}
+	for _, f := range mid.Flows {
+		if f.Stage != nil || f.Badges == nil || len(f.Badges) != 0 || !f.Refreshing || !f.Unread || len(f.Artifacts) == 0 {
+			t.Errorf("mid-poll placeholder %s = %+v, want nil stage, empty badges, discovered artifacts, refreshing+unread true", f.Key, f)
+		}
+	}
+
+	close(releaseIssues)
+	<-done
+
+	wantSeen := []snapshot.Progress{
+		{Phase: snapshot.PhaseOwners},
+		{Phase: snapshot.PhaseDiscovery},
+		{Phase: snapshot.PhaseReading, Done: 0, Total: 2},
+	}
+	if !reflect.DeepEqual(seen, wantSeen) {
+		t.Errorf("observed phase progress = %+v, want %+v", seen, wantSeen)
+	}
+
+	after := p.Snapshot()
+	if after.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("final progress = %+v, want idle 0/0", after.Progress)
+	}
+	for _, f := range after.Flows {
+		if f.Refreshing || f.Unread || f.Stage == nil {
+			t.Errorf("final flow %s = (stage=%v refreshing=%v unread=%v), want stage set and refreshing/unread false", f.Key, f.Stage, f.Refreshing, f.Unread)
+		}
+	}
+}
+
+func TestPollChunkedBatchPublishesOncePerChunkAndTracksDone(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	var p *Poller
+	var snapshotsBetweenChunks []snapshot.Snapshot
+	var versionsAtIssueCall []int
+
+	pr := &progressRunner{
+		base:      &fakeRunner{clock: clk},
+		repoCount: 25,
+		issueErrRepos: map[string]error{
+			"acme/repo-02": errors.New("repo read boom"),
+		},
+		onPhase: func(phase string) {
+			if p != nil && phase == "issues" {
+				s := p.Snapshot()
+				snapshotsBetweenChunks = append(snapshotsBetweenChunks, s)
+				versionsAtIssueCall = append(versionsAtIssueCall, s.Version)
+			}
+		},
+	}
+	p = New(Config{Runner: pr, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+
+	p.poll(context.Background())
+
+	if len(snapshotsBetweenChunks) != 2 {
+		t.Fatalf("issue batch calls = %d, want 2 (20 + 5)", len(snapshotsBetweenChunks))
+	}
+	if got := snapshotsBetweenChunks[0].Progress; got != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 0, Total: 25}) {
+		t.Errorf("chunk 1 start progress = %+v, want reading 0/25", got)
+	}
+	if got := snapshotsBetweenChunks[1].Progress; got != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 20, Total: 25}) {
+		t.Errorf("chunk 2 start progress = %+v, want reading 20/25 (including errored repo)", got)
+	}
+	if diff := versionsAtIssueCall[1] - versionsAtIssueCall[0]; diff != 1 {
+		t.Errorf("version bump across chunk 1 = %d, want 1", diff)
+	}
+	completedInChunk1 := 0
+	stillRefreshing := 0
+	for _, f := range snapshotsBetweenChunks[1].Flows {
+		if !f.Refreshing && !f.Unread {
+			completedInChunk1++
+		} else if f.Refreshing && f.Unread {
+			stillRefreshing++
+		}
+	}
+	if completedInChunk1 != 20 || stillRefreshing != 5 {
+		t.Errorf("after chunk 1: completed=%d stillRefreshing=%d, want 20 and 5", completedInChunk1, stillRefreshing)
+	}
+	final := p.Snapshot()
+	if final.Progress != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("final progress = %+v, want idle 0/0", final.Progress)
+	}
+	erroredFound := false
+	for _, f := range final.Flows {
+		if f.Repository == "acme/repo-02" {
+			erroredFound = true
+			if f.ReadError == "" || f.Refreshing || f.Unread {
+				t.Errorf("errored flow = %+v, want readError set and refreshing/unread false", f)
+			}
+		}
+	}
+	if !erroredFound {
+		t.Error("did not find acme/repo-02 in final flows")
+	}
+}
+
+func TestPollProgressTotalExcludesSkippedAndUnchangedProbedRepos(t *testing.T) {
+	clk := &fakeClock{now: t0}
+	base := &fakeRunner{clock: clk, useMapSpec: true}
+	p := New(Config{Runner: base, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+	p.poll(context.Background())
+
+	// Second poll runs immediately: acme/api is settled & skipped, octocat/tools is probed & unchanged.
+	var seen []snapshot.Progress
+	pr := &progressRunner{
+		base: base,
+		onPhase: func(phase string) {
+			if phase == "issues" {
+				seen = append(seen, p.Snapshot().Progress)
+			}
+		},
+	}
+	p.cfg.Runner = pr
+	p.poll(context.Background())
+
+	if len(seen) != 0 {
+		t.Fatalf("unexpected issue reads when all repos skipped/unchanged: %+v", seen)
+	}
+	if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+		t.Errorf("progress = %+v, want idle 0/0", got)
+	}
+
+	// Mark probe changed: only unsettled octocat/tools (2 flows) should be counted, excluding settled acme/api (1 flow).
+	base.probeChanged = true
+	p.poll(context.Background())
+
+	if len(seen) != 1 || seen[0] != (snapshot.Progress{Phase: snapshot.PhaseReading, Done: 0, Total: 2}) {
+		t.Errorf("progress on changed probe = %+v, want [reading 0/2]", seen)
+	}
+}
+
+func TestPollEarlyReturnErrorsResetProgressToIdle(t *testing.T) {
+	t.Run("owners error", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		p := New(Config{
+			Runner:   &progressRunner{base: &fakeRunner{clock: clk}, failOwners: errors.New("owners boom")},
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait:     clk.Wait,
+		})
+		p.poll(context.Background())
+		if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+			t.Errorf("progress after owners error = %+v, want idle 0/0", got)
+		}
+	})
+
+	t.Run("discovery error", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		p := New(Config{
+			Runner:   &progressRunner{base: &fakeRunner{clock: clk}, failDiscovery: errors.New("discovery boom")},
+			Login:    "octocat",
+			Interval: 60 * time.Second,
+			Now:      clk.Now,
+			Wait:     clk.Wait,
+		})
+		p.poll(context.Background())
+		if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+			t.Errorf("progress after discovery error = %+v, want idle 0/0", got)
+		}
+	})
+
+	t.Run("probe rate-limit error", func(t *testing.T) {
+		clk := &fakeClock{now: t0}
+		base := &fakeRunner{clock: clk}
+		p := New(Config{Runner: base, Login: "octocat", Interval: 60 * time.Second, Now: clk.Now, Wait: clk.Wait})
+		p.poll(context.Background())
+
+		p.cfg.Runner = &progressRunner{
+			base:      base,
+			failProbe: errors.New("gh api graphql: API rate limit exceeded"),
+		}
+		if !p.poll(context.Background()) {
+			t.Fatal("poll() = false, want rate-limited poll")
+		}
+		if got := p.Snapshot().Progress; got != (snapshot.Progress{Phase: snapshot.PhaseIdle}) {
+			t.Errorf("progress after probe rate limit = %+v, want idle 0/0", got)
+		}
+		if !p.gateClosed() {
+			t.Error("gateClosed() = false, want gate closed")
+		}
+	})
 }

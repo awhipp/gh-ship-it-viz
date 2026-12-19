@@ -72,6 +72,7 @@ type FlowDocument struct {
 	Stage      *string    `json:"stage"`
 	Badges     []Badge    `json:"badges"`
 	ReadError  string     `json:"readError"`
+	Refreshing bool       `json:"refreshing"`
 	Totals     FlowTotals `json:"totals"`
 	Issues     []Issue    `json:"issues"`
 	Graph      Graph      `json:"graph"`
@@ -86,6 +87,7 @@ func BuildFlow(f Flow, base Snapshot) FlowDocument {
 		Stage:      f.Stage,
 		Badges:     append([]Badge{}, f.Badges...),
 		ReadError:  f.ReadError,
+		Refreshing: f.Refreshing,
 		Totals:     FlowTotals{CurrentStage: f.Stage, OpenBlockers: []Blocker{}},
 		Issues:     make([]Issue, 0, len(f.Artifacts)),
 		Graph:      BuildGraph(f.Artifacts),

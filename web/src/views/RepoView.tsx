@@ -8,6 +8,7 @@ import { Badge } from "../components/ui/badge";
 import { Card } from "../components/ui/card";
 import { EnvelopeNotices } from "./EnvelopeNotices";
 import { NotFoundView } from "./NotFoundView";
+import { ProgressSteps, shouldShowProgress } from "./ProgressSteps";
 import { RepoSkeleton } from "./RepoSkeleton";
 import { groupHeading } from "./format";
 
@@ -30,10 +31,16 @@ export function RepoView() {
     </>
   );
 
+  const showProgress = shouldShowProgress(data);
+  const progressBar = showProgress ? (
+    <ProgressSteps progress={data?.progress ?? { phase: "idle", done: 0, total: 0 }} />
+  ) : null;
+
   if (!data || data.state === "pending") {
     return (
       <>
         {notices}
+        {progressBar}
         <RepoSkeleton />
       </>
     );
@@ -42,6 +49,7 @@ export function RepoView() {
   return (
     <>
       {notices}
+      {progressBar}
       {data.groups.length === 0 ? (
         <p className="text-muted-foreground">No ship-it flows found.</p>
       ) : (
@@ -56,24 +64,33 @@ export function RepoView() {
 }
 
 const StageSection = memo(function StageSection({ group, repository }: { group: StageGroup; repository: string }) {
+  const loading = group.stage === "Loading";
   return (
     <section>
       <h2 className="mb-2 font-medium">{groupHeading(group)}</h2>
       <div className="grid gap-3 sm:grid-cols-2">
         {group.flows.map((flow) => (
-          <FlowLink key={flow.slug} flow={flow} repository={repository} />
+          <FlowLink key={flow.slug} flow={flow} repository={repository} loading={loading} />
         ))}
       </div>
     </section>
   );
 });
 
-function FlowLink({ flow, repository }: { flow: FlowCard; repository: string }) {
+function FlowLink({ flow, repository, loading }: { flow: FlowCard; repository: string; loading: boolean }) {
   return (
     <Card className="p-4">
-      <Link to={`/repos/${repository}/flows/${flow.slug}`} className="font-medium underline">
-        {flow.slug}
-      </Link>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link to={`/repos/${repository}/flows/${flow.slug}`} className="font-medium underline">
+          {flow.slug}
+        </Link>
+        {!loading && flow.refreshing && (
+          <Badge className="text-muted-foreground">refreshing</Badge>
+        )}
+      </div>
+      {loading && (
+        <p className="mt-2 text-sm text-muted-foreground">Loading flow details...</p>
+      )}
       {flow.badges.length > 0 && (
         <p className="mt-2 flex flex-wrap gap-2">
           {flow.badges.map((badge) => (

@@ -127,6 +127,8 @@ type Flow struct {
 	PullRequest     *PullRequest  `json:"pullRequest"`
 	SpecStateReason string        `json:"specStateReason"`
 	ReadError       string        `json:"readError"`
+	Refreshing      bool          `json:"refreshing"`
+	Unread          bool          `json:"-"`
 }
 
 // Snapshot is the poller's published state, from which overview documents are built.

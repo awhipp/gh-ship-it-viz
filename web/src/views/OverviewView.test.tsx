@@ -216,4 +216,60 @@ describe("OverviewView", () => {
     expect(notice).toHaveAttribute("data-variant", "warning");
     expect(screen.getByText("acme/widgets")).toBeInTheDocument();
   });
+
+  it("renders cold-start steps and determinate progress bar while pending and reading before first poll completes", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            state: "pending",
+            pollCompletedAt: null,
+            progress: { phase: "discovery", done: 0, total: 0 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            state: "ready",
+            pollCompletedAt: null,
+            progress: { phase: "reading", done: 2, total: 5 },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(
+          overviewFixture({
+            state: "ready",
+            pollCompletedAt: "2026-12-18T10:00:05Z",
+            progress: { phase: "idle", done: 0, total: 0 },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = newClient();
+
+    renderView(client);
+
+    await waitFor(() => {
+      expect(screen.getByText("owners")).toBeInTheDocument();
+      expect(screen.getByText("discovery").closest("li")).toHaveAttribute("data-status", "active");
+    });
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+
+    expect(await screen.findByText("reading 2 / 5")).toBeInTheDocument();
+    const bar = screen.getByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "2");
+    expect(bar).toHaveAttribute("aria-valuemax", "5");
+    expect(screen.getByText("acme/widgets")).toBeInTheDocument();
+
+    await act(() => client.refetchQueries({ queryKey: ["overview"] }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    });
+  });
 });

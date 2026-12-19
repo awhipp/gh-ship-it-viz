@@ -4,9 +4,11 @@ import { isNotFound } from "../api/client";
 import { useFlow } from "../api/flow";
 import type { FlowTotals, Issue } from "../api/types";
 import { Banner } from "../components/Banner";
+import { Badge } from "../components/ui/badge";
 import { Card } from "../components/ui/card";
 import { EnvelopeNotices } from "./EnvelopeNotices";
 import { NotFoundView } from "./NotFoundView";
+import { ProgressSteps, shouldShowProgress } from "./ProgressSteps";
 import { FlowSkeleton } from "./FlowSkeleton";
 import { FlowDiagram } from "./FlowDiagram";
 import { blockerText } from "./format";
@@ -30,10 +32,16 @@ export function FlowView() {
     </>
   );
 
+  const showProgress = shouldShowProgress(data);
+  const progressBar = showProgress ? (
+    <ProgressSteps progress={data?.progress ?? { phase: "idle", done: 0, total: 0 }} />
+  ) : null;
+
   if (!data || data.state === "pending") {
     return (
       <>
         {notices}
+        {progressBar}
         <FlowSkeleton />
       </>
     );
@@ -42,6 +50,12 @@ export function FlowView() {
   return (
     <>
       {notices}
+      {progressBar}
+      {data.refreshing && (
+        <p className="mb-4">
+          <Badge className="text-muted-foreground">refreshing</Badge>
+        </p>
+      )}
       {data.readError && (
         <Banner variant="warning" className="mb-4">
           {data.readError}

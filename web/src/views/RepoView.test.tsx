@@ -162,4 +162,60 @@ describe("RepoView", () => {
     expect(groupHeading.mock.calls.length).toBe(rendersBefore);
     groupHeading.mockRestore();
   });
+
+  it("renders Loading placeholders separately from Unknown and shows refreshing only on already-read flows", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          repoFixture({
+            pollCompletedAt: null,
+            progress: { phase: "reading", done: 1, total: 2 },
+            groups: [
+              {
+                stage: "Implement",
+                flows: [{ slug: "alpha", badges: [], readError: "", refreshing: true }],
+              },
+              {
+                stage: "Loading",
+                flows: [{ slug: "beta", badges: [], readError: "", refreshing: true }],
+              },
+              {
+                stage: "Unknown",
+                flows: [{ slug: "gamma", badges: [], readError: "boom", refreshing: false }],
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    expect(await screen.findByRole("heading", { name: "Loading 1" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Unknown 1" })).toBeInTheDocument();
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1");
+    expect(screen.getByText("Loading flow details...")).toBeInTheDocument();
+    expect(screen.getAllByText("refreshing")).toHaveLength(1);
+    expect(screen.getByText("alpha").closest("div")?.textContent).toContain("refreshing");
+  });
+
+  it("hides cold-start progress when idle or after first poll completed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          repoFixture({
+            pollCompletedAt: null,
+            progress: { phase: "idle", done: 0, total: 0 },
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    await screen.findByText("alpha");
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
 });

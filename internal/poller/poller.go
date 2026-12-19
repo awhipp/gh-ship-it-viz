@@ -230,7 +230,7 @@ func (p *Poller) refreshScope(ctx context.Context, scope func(discovery.Key) boo
 		active: active,
 		issues: issues,
 		read:   r,
-	}})
+	}}, false)
 	if limitErr == nil {
 		p.mu.Lock()
 		if p.clearExpiredBannerLocked(p.cfg.Now()) {
@@ -259,15 +259,26 @@ func (p *Poller) poll(ctx context.Context) bool {
 	if p.gateClosed() {
 		return false
 	}
+	p.mu.Lock()
+	p.snap.Progress = snapshot.Progress{Phase: snapshot.PhaseOwners}
+	p.bumpAndNotifyLocked()
+	p.mu.Unlock()
+
 	owners, err := p.ownerCache.Get(ctx, p.cfg.Runner, p.cfg.Login)
 	var found discovery.Result
 	if err == nil {
+		p.mu.Lock()
+		p.snap.Progress = snapshot.Progress{Phase: snapshot.PhaseDiscovery}
+		p.bumpAndNotifyLocked()
+		p.mu.Unlock()
+
 		found, err = discovery.Discover(ctx, p.cfg.Runner, owners)
 	}
 	if err != nil {
 		p.mu.Lock()
 		completed := p.cfg.Now()
 		p.snap.PollCompletedAt = &completed
+		p.snap.Progress = snapshot.Progress{Phase: snapshot.PhaseIdle}
 		p.snap.Banner = err.Error()
 		p.snap.BannerKind = bannerKind(err)
 		if isRateLimit(err) {
@@ -312,6 +323,7 @@ func (p *Poller) poll(ctx context.Context) bool {
 				p.mu.Lock()
 				completed := p.cfg.Now()
 				p.snap.PollCompletedAt = &completed
+				p.snap.Progress = snapshot.Progress{Phase: snapshot.PhaseIdle}
 				p.snap.Banner = err.Error()
 				p.snap.BannerKind = snapshot.BannerRateLimit
 				p.closeGateLocked()
@@ -331,6 +343,45 @@ func (p *Poller) poll(ctx context.Context) bool {
 		}
 	}
 
+	p.mu.Lock()
+	selectedTotal := 0
+	for _, repo := range order {
+		if !fullRead[repo] {
+			continue
+		}
+		_, active := p.cache.partitionRepo(repo, grouped[repo], found.Issues)
+		selectedTotal += len(active)
+	}
+	initialWarnings := append([]string{}, found.Warnings...)
+	initialFlows := make([]snapshot.Flow, 0, len(found.Keys))
+	initialRepos := []string{}
+	for _, k := range found.Keys {
+		if len(initialRepos) == 0 || initialRepos[len(initialRepos)-1] != k.Repository {
+			initialRepos = append(initialRepos, k.Repository)
+		}
+		if f, cachedWarnings, ok := p.cache.get(k); ok {
+			f.Unread = false
+			_, inflight := p.inflight[k.Repository]
+			f.Refreshing = inflight
+			initialWarnings = append(initialWarnings, cachedWarnings...)
+			initialFlows = append(initialFlows, f)
+		} else {
+			initialFlows = append(initialFlows, placeholderFlow(k, found.Issues[k], true))
+		}
+	}
+	p.snap.State = snapshot.StateReady
+	p.snap.Owners = owners
+	p.snap.Warnings = initialWarnings
+	p.snap.Flows = initialFlows
+	p.snap.Repositories = initialRepos
+	if selectedTotal > 0 {
+		p.snap.Progress = snapshot.Progress{Phase: snapshot.PhaseReading, Done: 0, Total: selectedTotal}
+	} else {
+		p.snap.Progress = snapshot.Progress{Phase: snapshot.PhaseIdle}
+	}
+	p.bumpAndNotifyLocked()
+	p.mu.Unlock()
+
 	limitErr := p.readRepos(ctx, found.Keys, found.Issues, fullRead)
 
 	p.mu.Lock()
@@ -344,8 +395,12 @@ func (p *Poller) poll(ctx context.Context) bool {
 			repos = append(repos, k.Repository)
 		}
 		if f, cachedWarnings, ok := p.cache.get(k); ok {
+			f.Unread = false
+			f.Refreshing = false
 			warnings = append(warnings, cachedWarnings...)
 			flows = append(flows, f)
+		} else {
+			flows = append(flows, placeholderFlow(k, found.Issues[k], false))
 		}
 	}
 	p.snap.PollCompletedAt = &now
@@ -354,6 +409,7 @@ func (p *Poller) poll(ctx context.Context) bool {
 	p.snap.Warnings = warnings
 	p.snap.Flows = flows
 	p.snap.Repositories = repos
+	p.snap.Progress = snapshot.Progress{Phase: snapshot.PhaseIdle}
 	if limitErr == nil && !now.Before(p.retryAt) {
 		p.rateLimitStreak = 0
 		if p.snap.BannerKind == "" {
@@ -385,12 +441,13 @@ func groupByRepo(keys []discovery.Key) ([]string, map[string][]discovery.Key) {
 func (p *Poller) readRepos(ctx context.Context, keys []discovery.Key, issues map[discovery.Key][]discovery.Issue, fullRead map[string]bool) error {
 	order, grouped := groupByRepo(keys)
 	waited := map[string]bool{}
+	attempted := map[string]bool{}
 	for {
 		p.mu.Lock()
 		var waitOn []*repoRead
 		var items []repoBatchItem
 		for _, repo := range order {
-			if waited[repo] || !fullRead[repo] {
+			if waited[repo] || attempted[repo] || !fullRead[repo] {
 				continue
 			}
 			repoKeys := grouped[repo]
@@ -432,20 +489,28 @@ func (p *Poller) readRepos(ctx context.Context, keys []discovery.Key, issues map
 			p.mu.Unlock()
 			return nil
 		}
-		for i := range items {
+		chunk := items
+		if len(chunk) > flow.MaxRepoAliases {
+			chunk = chunk[:flow.MaxRepoAliases]
+		}
+		for i := range chunk {
 			r := &repoRead{done: make(chan struct{})}
-			items[i].read = r
-			p.inflight[items[i].repo] = r
+			chunk[i].read = r
+			p.inflight[chunk[i].repo] = r
+			attempted[chunk[i].repo] = true
 		}
 		p.mu.Unlock()
-		return p.executeRepoBatch(ctx, items)
+		if limitErr := p.executeRepoBatch(ctx, chunk, true); limitErr != nil {
+			return limitErr
+		}
 	}
 }
 
 // executeRepoBatch runs one flow.ReadBatch call for items, caches results or errors, clears every
-// item's inflight entry and closes its done channel unconditionally, and triggers rate-limit backoff
-// when needed. Callers must already hold an inflight reservation for every item.
-func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) error {
+// item's inflight entry and closes its done channel unconditionally, publishes one bumped version
+// for the completed chunk, and triggers rate-limit backoff when needed. Callers must already hold
+// an inflight reservation for every item.
+func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem, advanceProgress bool) error {
 	reqs := make([]flow.RepoRequest, len(items))
 	for i, item := range items {
 		reqs[i] = item.req
@@ -456,6 +521,8 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) er
 
 	p.mu.Lock()
 	now := p.cfg.Now()
+	var updated []snapshot.Flow
+	completed := 0
 	switch {
 	case limited:
 		p.snap.Banner = err.Error()
@@ -465,7 +532,12 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) er
 		for _, item := range items {
 			for _, k := range item.active {
 				p.cache.recordError(k, item.issues[k], err, now)
-				p.publishFlowLocked(k)
+				if f, _, ok := p.cache.get(k); ok {
+					f.Refreshing = false
+					f.Unread = false
+					updated = append(updated, f)
+				}
+				completed++
 			}
 		}
 	case err == nil:
@@ -477,7 +549,12 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) er
 			if res.Err != nil {
 				for _, k := range item.active {
 					p.cache.recordError(k, item.issues[k], res.Err, now)
-					p.publishFlowLocked(k)
+					if f, _, ok := p.cache.get(k); ok {
+						f.Refreshing = false
+						f.Unread = false
+						updated = append(updated, f)
+					}
+					completed++
 				}
 				continue
 			}
@@ -489,10 +566,21 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) er
 				if !exists {
 					continue
 				}
-				p.cache.put(k, item.issues[k], flowToSnapshot(k, fres), fres.Warnings, now)
-				p.publishFlowLocked(k)
+				snapFlow := flowToSnapshot(k, fres)
+				snapFlow.Refreshing = false
+				snapFlow.Unread = false
+				p.cache.put(k, item.issues[k], snapFlow, fres.Warnings, now)
+				updated = append(updated, snapFlow)
+				completed++
 			}
 		}
+	}
+	if len(updated) > 0 {
+		p.replaceFlowsLocked(updated)
+		if advanceProgress && p.snap.Progress.Phase == snapshot.PhaseReading {
+			p.snap.Progress.Done += completed
+		}
+		p.bumpAndNotifyLocked()
 	}
 	for _, item := range items {
 		item.read.err = err
@@ -513,6 +601,35 @@ func (p *Poller) executeRepoBatch(ctx context.Context, items []repoBatchItem) er
 		return err
 	}
 	return nil
+}
+
+// replaceFlowsLocked updates p.snap.Flows with every entry in updated, preserving existing order
+// and appending any missing keys. It builds a new slice so readers of an earlier Snapshot never
+// see a change. Caller holds mu.
+func (p *Poller) replaceFlowsLocked(updated []snapshot.Flow) {
+	if len(updated) == 0 {
+		return
+	}
+	byKey := make(map[string]snapshot.Flow, len(updated))
+	for _, f := range updated {
+		byKey[f.Key] = f
+	}
+	seen := make(map[string]bool, len(updated))
+	flows := make([]snapshot.Flow, 0, len(p.snap.Flows)+len(updated))
+	for _, old := range p.snap.Flows {
+		if next, ok := byKey[old.Key]; ok {
+			flows = append(flows, next)
+			seen[old.Key] = true
+		} else {
+			flows = append(flows, old)
+		}
+	}
+	for _, next := range updated {
+		if !seen[next.Key] {
+			flows = append(flows, next)
+		}
+	}
+	p.snap.Flows = flows
 }
 
 // publishFlowLocked replaces the published entry for k with its cached data. Caller holds mu.
@@ -691,6 +808,18 @@ func issueToArtifact(iss flow.Issue, kind string) snapshot.Artifact {
 		}
 	}
 	return a
+}
+
+func placeholderFlow(k discovery.Key, issues []discovery.Issue, refreshing bool) snapshot.Flow {
+	return snapshot.Flow{
+		Key:        k.String(),
+		Repository: k.Repository,
+		Slug:       k.Slug,
+		Badges:     []snapshot.Badge{},
+		Artifacts:  discoveredArtifacts(issues),
+		Refreshing: refreshing,
+		Unread:     true,
+	}
 }
 
 func discoveredArtifacts(issues []discovery.Issue) []snapshot.Artifact {

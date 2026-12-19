@@ -190,3 +190,37 @@ func TestBuildFlowPassesVersionProgressAndPaused(t *testing.T) {
 		t.Errorf("flow JSON progress = %v, want discovery 0/0", raw["progress"])
 	}
 }
+
+func TestBuildFlowExposesRefreshingAndDiscoveredPlaceholderLinks(t *testing.T) {
+	d := BuildFlow(Flow{
+		Repository: "acme/api",
+		Slug:       "cold-flow",
+		Badges:     []Badge{},
+		Refreshing: true,
+		Unread:     true,
+		Artifacts: []Artifact{
+			{Number: 10, Title: "[cold-flow] Map", URL: "https://github.com/acme/api/issues/10", State: "OPEN", Kind: KindMap, Labels: []string{"ship-it:map"}},
+			{Number: 11, Title: "[cold-flow] Spec", URL: "https://github.com/acme/api/issues/11", State: "OPEN", Kind: KindSpec, Labels: []string{"ship-it:spec"}},
+		},
+	}, Snapshot{State: StateReady})
+
+	if !d.Refreshing {
+		t.Error("refreshing = false, want true")
+	}
+	if d.Stage != nil {
+		t.Errorf("stage = %v, want nil", d.Stage)
+	}
+	if len(d.Issues) != 2 || d.Issues[0].Number != 10 || d.Issues[1].Number != 11 {
+		t.Fatalf("issues = %+v, want discovered issues 10 and 11", d.Issues)
+	}
+	if d.Issues[0].URL != "https://github.com/acme/api/issues/10" || d.Issues[1].Kind != KindSpec {
+		t.Errorf("issues metadata = %+v, want URL and kind preserved", d.Issues)
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal flow: %v", err)
+	}
+	if !strings.Contains(string(body), `"refreshing":true`) {
+		t.Errorf("flow JSON = %s, want refreshing true", body)
+	}
+}

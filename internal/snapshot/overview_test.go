@@ -151,3 +151,26 @@ func TestBuildOverviewComparesStatesCaseInsensitively(t *testing.T) {
 		t.Errorf("blocked tickets = %d, want 1 for lowercase open states", o.Totals.BlockedTickets)
 	}
 }
+
+func TestBuildOverviewCountsUnreadPlaceholdersUnderLoading(t *testing.T) {
+	o := BuildOverview(Snapshot{
+		State:        StateReady,
+		Repositories: []string{"acme/api"},
+		Flows: []Flow{
+			{Repository: "acme/api", Slug: "unread-flow", Unread: true, Refreshing: true},
+			{Repository: "acme/api", Slug: "errored-flow", ReadError: "boom", Unread: true},
+			{Repository: "acme/api", Slug: "unknown-flow"},
+		},
+	})
+
+	wantStages := map[string]int{loadingStage: 1, unknownStage: 2}
+	if !reflect.DeepEqual(o.Totals.FlowsByStage, wantStages) {
+		t.Errorf("totals flowsByStage = %v, want %v", o.Totals.FlowsByStage, wantStages)
+	}
+	if o.Totals.ActiveFlows != 3 {
+		t.Errorf("activeFlows = %d, want 3", o.Totals.ActiveFlows)
+	}
+	if !reflect.DeepEqual(o.Repositories[0].FlowsByStage, wantStages) {
+		t.Errorf("repo flowsByStage = %v, want %v", o.Repositories[0].FlowsByStage, wantStages)
+	}
+}

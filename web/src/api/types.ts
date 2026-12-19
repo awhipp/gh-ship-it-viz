@@ -42,6 +42,7 @@ export interface Envelope {
   version: number;
   progress: Progress;
   paused: boolean;
+  pollCompletedAt: string | null;
   banner: string;
   bannerKind: string;
   nextPollAt: string | null;
@@ -52,7 +53,6 @@ export interface Envelope {
 export interface Overview extends Envelope {
   state: "pending" | "ready";
   intervalSeconds: number;
-  pollCompletedAt: string | null;
   owners: string[];
   totals: Totals;
   repositories: RepoSummary[];
@@ -62,6 +62,7 @@ export interface FlowCard {
   slug: string;
   badges: { text: string }[];
   readError: string;
+  refreshing: boolean;
 }
 
 export interface StageGroup {
@@ -127,6 +128,7 @@ export interface FlowDocument extends Envelope {
   stage: string | null;
   badges: { text: string }[];
   readError: string;
+  refreshing: boolean;
   totals: FlowTotals;
   graph: Graph;
   issues: Issue[];

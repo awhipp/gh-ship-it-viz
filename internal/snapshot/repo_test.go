@@ -157,3 +157,66 @@ func TestBuildRepoPassesVersionProgressAndPaused(t *testing.T) {
 		t.Errorf("repo JSON progress = %v, want reading 3/4", raw["progress"])
 	}
 }
+
+func TestBuildRepoGroupsUnreadPlaceholdersUnderLoadingAndExposesRefreshing(t *testing.T) {
+	flows := []Flow{
+		{
+			Repository: "acme/api",
+			Slug:       "unread-a",
+			Badges:     []Badge{},
+			Refreshing: true,
+			Unread:     true,
+			Artifacts:  []Artifact{{Number: 1, Title: "[unread-a] Spec", Kind: KindSpec, Labels: []string{"ship-it:spec"}}},
+		},
+		{
+			Repository: "acme/api",
+			Slug:       "errored-b",
+			Badges:     []Badge{},
+			ReadError:  "timeout",
+			Unread:     true,
+		},
+		{
+			Repository: "acme/api",
+			Slug:       "unknown-c",
+			Badges:     []Badge{},
+		},
+		{
+			Repository: "acme/api",
+			Slug:       "ready-d",
+			Stage:      strPtr(stage.Implement),
+			Badges:     []Badge{},
+			Refreshing: true,
+		},
+	}
+
+	d := BuildRepo("acme/api", flows, Snapshot{State: StateReady})
+
+	wantGroups := []string{stage.Implement, loadingStage, unknownStage}
+	var gotGroups []string
+	for _, g := range d.Groups {
+		gotGroups = append(gotGroups, g.Stage)
+	}
+	if !reflect.DeepEqual(gotGroups, wantGroups) {
+		t.Fatalf("groups = %v, want %v", gotGroups, wantGroups)
+	}
+	if d.Groups[0].Flows[0].Slug != "ready-d" || !d.Groups[0].Flows[0].Refreshing {
+		t.Errorf("ready card = %+v, want ready-d with refreshing true", d.Groups[0].Flows[0])
+	}
+	if d.Groups[1].Flows[0].Slug != "unread-a" || !d.Groups[1].Flows[0].Refreshing {
+		t.Errorf("loading card = %+v, want unread-a with refreshing true", d.Groups[1].Flows[0])
+	}
+	wantTotals := map[string]int{stage.Implement: 1, loadingStage: 1, unknownStage: 2}
+	if !reflect.DeepEqual(d.Totals.FlowsByStage, wantTotals) {
+		t.Errorf("totals flowsByStage = %v, want %v", d.Totals.FlowsByStage, wantTotals)
+	}
+
+	body, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("marshal repo: %v", err)
+	}
+	for _, forbidden := range []string{`"artifacts"`, `"issues"`, `"labels"`, `"blockers"`, `"unread"`} {
+		if strings.Contains(string(body), forbidden) {
+			t.Errorf("repo JSON carries %s: %s", forbidden, body)
+		}
+	}
+}
