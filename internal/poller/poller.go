@@ -410,13 +410,14 @@ func (p *Poller) poll(ctx context.Context) bool {
 		if len(repos) == 0 || repos[len(repos)-1] != k.Repository {
 			repos = append(repos, k.Repository)
 		}
+		_, inflight := p.inflight[k.Repository]
 		if f, cachedWarnings, ok := p.cache.get(k); ok {
 			f.Unread = false
-			f.Refreshing = false
+			f.Refreshing = inflight
 			warnings = append(warnings, cachedWarnings...)
 			flows = append(flows, f)
 		} else {
-			flows = append(flows, placeholderFlow(k, found.Issues[k], false))
+			flows = append(flows, placeholderFlow(k, found.Issues[k], inflight))
 		}
 	}
 	p.snap.PollCompletedAt = &now

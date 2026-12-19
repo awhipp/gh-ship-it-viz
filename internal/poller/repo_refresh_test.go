@@ -852,3 +852,39 @@ func TestRefreshRepoClearsRefreshingOnErrorRateLimitAndShutdown(t *testing.T) {
 		}
 	})
 }
+
+func TestPollPreservesRefreshingForConcurrentUnselectedRepoRead(t *testing.T) {
+	p, rl, clk, fr := newRepoFixture(t)
+	fr.probeChanged = false
+	clk.now = clk.now.Add(61 * time.Second)
+	rl.holdRepo = "acme/api"
+	rl.started = make(chan struct{}, 1)
+	rl.gate = make(chan struct{})
+
+	if !p.RefreshRepo(context.Background(), "acme/api") {
+		t.Fatal("RefreshRepo(acme/api) = false, want true")
+	}
+	<-rl.started
+	if f := findFlow(t, p.Snapshot(), "acme/api/flow-a"); !f.Refreshing {
+		t.Fatalf("flow-a refreshing = false before poll, want true")
+	}
+
+	// poll probes acme/api, sees unchanged, skips it in readRepos, and publishes its final snapshot.
+	p.poll(context.Background())
+
+	afterPoll := p.Snapshot()
+	if f := findFlow(t, afterPoll, "acme/api/flow-a"); !f.Refreshing {
+		t.Errorf("flow-a refreshing = false after poll skipped unselected inflight repo, want true")
+	}
+
+	close(rl.gate)
+	p.wg.Wait()
+
+	afterDone := p.Snapshot()
+	if afterDone.Version <= afterPoll.Version {
+		t.Errorf("end version = %d, want > %d after background read finished", afterDone.Version, afterPoll.Version)
+	}
+	if f := findFlow(t, afterDone, "acme/api/flow-a"); f.Refreshing {
+		t.Errorf("flow-a refreshing = true after background read finished, want false")
+	}
+}
