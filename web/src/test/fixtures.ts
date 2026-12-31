@@ -19,6 +19,13 @@ export function repoFixture(overrides: Partial<RepoDocument> = {}): RepoDocument
     ...envelope,
     state: "ready",
     repository: "acme/widgets",
+    totals: {
+      flowsByStage: { Implement: 1, Review: 1 },
+      openTickets: 0,
+      closedTickets: 0,
+      blockedTickets: 0,
+      openPullRequests: 1,
+    },
     groups: [
       {
         stage: "Implement",

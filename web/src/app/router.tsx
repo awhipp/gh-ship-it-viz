@@ -17,7 +17,7 @@ function Shell() {
   return (
     <SnapshotEventsProvider activeQueryKey={activeQueryKey}>
       <TopBar />
-      <main className="mx-auto max-w-5xl p-4">
+      <main className="mx-auto max-w-[90rem] p-4">
         <Outlet />
       </main>
     </SnapshotEventsProvider>

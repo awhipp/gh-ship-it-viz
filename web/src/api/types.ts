@@ -106,9 +106,18 @@ export interface StageGroup {
   flows: FlowCard[];
 }
 
+export interface RepoTotals {
+  flowsByStage: Record<string, number>;
+  openTickets: number;
+  closedTickets: number;
+  blockedTickets: number;
+  openPullRequests: number;
+}
+
 export interface RepoDocument extends Envelope {
   state: "pending" | "ready";
   repository: string;
+  totals: RepoTotals;
   groups: StageGroup[];
 }
 

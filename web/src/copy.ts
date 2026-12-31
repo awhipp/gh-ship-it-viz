@@ -151,3 +151,50 @@ export const REPO_CARD_COPY = {
   emptyAttentionStage: "No flows need attention in this stage.",
   emptyAttentionFiltered: "No flows need attention for the current filters.",
 } as const;
+
+export interface FlowBadgeMeta {
+  tone: AttentionTone;
+  symbol: string;
+  tooltip: string;
+}
+
+export const FLOW_BADGES: Record<string, FlowBadgeMeta> = {
+  "open PR": {
+    tone: "info",
+    symbol: "◎",
+    tooltip: "An open pull request is attached to this flow.",
+  },
+  "PR body stale": {
+    tone: "warning",
+    symbol: "↻",
+    tooltip: ATTENTION_REASONS["pr-body-stale"].tooltip,
+  },
+  "closed unmerged": {
+    tone: "muted",
+    symbol: "⊘",
+    tooltip: "The pull request was closed without merging.",
+  },
+  "close-out pending": {
+    tone: "warning",
+    symbol: "…",
+    tooltip: ATTENTION_REASONS["close-out-pending"].tooltip,
+  },
+};
+
+export const REPO_BOARD_COPY = {
+  boardLabel: "Repository stage board",
+  emptyFlows: "No ship-it flows found.",
+  emptyMatching: "No matching flows.",
+  emptyColumnLabel: "No flows",
+  loadingFlowDetails: "Loading flow details...",
+  refreshingLabel: "refreshing",
+  refreshingTooltip: "Re-reading flow details from GitHub in the background.",
+  readErrorLabel: "Read error",
+  ticketProgressTooltip: "Closed tickets out of all tickets in this flow.",
+  blockedTooltip: TERM_TOOLTIPS.blocked,
+  mergedShowLabel: "Show",
+  mergedHideLabel: "Hide",
+  mergedShownLabel: "Shown",
+  mergedToggleTooltip: "Show or hide merged or closed flows.",
+  mergedLockedTooltip: "Showing merged or closed flows while Stage is set to Merged/Closed.",
+} as const;
