@@ -174,15 +174,48 @@ describe("RepoView", () => {
             groups: [
               {
                 stage: "Implement",
-                flows: [{ slug: "alpha", badges: [], readError: "", refreshing: true }],
+                flows: [
+                  {
+                    slug: "alpha",
+                    stage: "Implement",
+                    badges: [],
+                    ticketCounts: null,
+                    blockedTickets: 0,
+                    openPullRequest: false,
+                    readError: "",
+                    refreshing: true,
+                  },
+                ],
               },
               {
                 stage: "Loading",
-                flows: [{ slug: "beta", badges: [], readError: "", refreshing: true }],
+                flows: [
+                  {
+                    slug: "beta",
+                    stage: null,
+                    badges: [],
+                    ticketCounts: null,
+                    blockedTickets: 0,
+                    openPullRequest: false,
+                    readError: "",
+                    refreshing: true,
+                  },
+                ],
               },
               {
                 stage: "Unknown",
-                flows: [{ slug: "gamma", badges: [], readError: "boom", refreshing: false }],
+                flows: [
+                  {
+                    slug: "gamma",
+                    stage: null,
+                    badges: [],
+                    ticketCounts: null,
+                    blockedTickets: 0,
+                    openPullRequest: false,
+                    readError: "boom",
+                    refreshing: false,
+                  },
+                ],
               },
             ],
           }),

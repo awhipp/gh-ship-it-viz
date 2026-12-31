@@ -52,19 +52,53 @@ export interface Envelope {
   drift: Drift;
 }
 
+export interface TicketCounts {
+  closed: number;
+  open: number;
+  openValidated: number;
+}
+
+export type AttentionReason =
+  | "awaiting-merge"
+  | "read-error"
+  | "pr-body-stale"
+  | "changes-requested"
+  | "blocked"
+  | "close-out-pending";
+
+export interface AttentionItem {
+  repository: string;
+  slug: string;
+  reason: AttentionReason;
+  detail: string;
+  url: string;
+}
+
+export interface FlowCard {
+  slug: string;
+  stage: string | null;
+  badges: { text: string; url?: string }[];
+  ticketCounts: TicketCounts | null;
+  blockedTickets: number;
+  openPullRequest: boolean;
+  readError: string;
+  refreshing: boolean;
+}
+
+export interface FlowSummary extends FlowCard {
+  repository: string;
+  groupStage: string;
+  pullRequestUrl?: string;
+}
+
 export interface Overview extends Envelope {
   state: "pending" | "ready";
   intervalSeconds: number;
   owners: string[];
   totals: Totals;
   repositories: RepoSummary[];
-}
-
-export interface FlowCard {
-  slug: string;
-  badges: { text: string }[];
-  readError: string;
-  refreshing: boolean;
+  attention: AttentionItem[];
+  flows: FlowSummary[];
 }
 
 export interface StageGroup {
