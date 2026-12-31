@@ -117,3 +117,37 @@ export const ATTENTION_REASONS: Record<AttentionReason, AttentionReasonMeta> = {
     tooltip: "All tickets are reviewed and closed, waiting for a pull request to be opened.",
   },
 };
+
+export const ATTENTION_REASON_ORDER: readonly AttentionReason[] = (
+  Object.keys(ATTENTION_REASONS) as AttentionReason[]
+).sort((a, b) => ATTENTION_REASONS[a].severity - ATTENTION_REASONS[b].severity);
+
+export const FILTER_BAR = {
+  label: "Flow filters",
+  searchLabel: "Search",
+  searchPlaceholder: "Search repo or flow (/)",
+  searchTooltip: "Match repository name or flow slug (case-insensitive). Press / to focus.",
+  stageLabel: "Stage",
+  stageAllOption: "All stages",
+  stageTooltip: "Filter by pipeline stage. Selecting Merged/Closed overrides hiding.",
+  repoLabel: "Repository",
+  repoAllOption: "All repositories",
+  repoTooltip: "Filter overview rows and repository cards to one repository.",
+  hideMergedLabel: "Hide merged/closed",
+  hideMergedTooltip: "Hide merged or closed flows. Selecting Merged/Closed in Stage overrides this toggle.",
+} as const;
+
+export const REPO_CARD_COPY = {
+  miniPipelineLabel: "Flows by stage",
+  noActiveFlows: "No active flows",
+  ticketProgressLabel: "Tickets done",
+  ticketProgressTooltip:
+    "Closed tickets out of all tickets in this repository, including merged or closed flows.",
+  inactiveHeading: "Inactive",
+  inactiveToggleTooltip: "Show or hide repositories containing only merged or closed flows.",
+  emptyActiveRepos: "No active repositories.",
+  emptyMatchingRepos: "No matching repositories.",
+  emptyAttentionAll: "Nothing needs attention right now.",
+  emptyAttentionStage: "No flows need attention in this stage.",
+  emptyAttentionFiltered: "No flows need attention for the current filters.",
+} as const;
