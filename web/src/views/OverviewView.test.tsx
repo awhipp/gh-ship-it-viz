@@ -691,6 +691,14 @@ describe("OverviewView", () => {
     act(() => segment.blur());
 
     const inbox = screen.getByRole("region", { name: "Needs attention" });
+    const attentionHeader = within(inbox).getByRole("heading", { name: "Needs attention" }).parentElement as HTMLElement;
+    const attentionCountBadge = within(attentionHeader).getByText("1");
+    expect(attentionCountBadge).toHaveAttribute("tabindex", "0");
+    expect(attentionCountBadge.className).toContain("focus-visible:ring-2");
+    act(() => attentionCountBadge.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(REPO_CARD_COPY.attentionCountTooltip);
+    act(() => attentionCountBadge.blur());
+
     const reasonChip = within(inbox).getByText(ATTENTION_REASONS["awaiting-merge"].label).closest("[tabindex='0']") as HTMLElement;
     expect(reasonChip).not.toBeNull();
     expect(reasonChip.className).toContain("focus-visible:ring-2");
@@ -1103,6 +1111,22 @@ describe("OverviewView filters, cards, and Inactive folding", () => {
     expect(within(betaCard).queryByText(ATTENTION_REASONS["awaiting-merge"].label)).not.toBeInTheDocument();
     expect(within(betaCard).queryByText(ATTENTION_REASONS["read-error"].label)).not.toBeInTheDocument();
 
+    const activeBadge = within(betaCard).getByText("2 active");
+    expect(activeBadge).toHaveAttribute("tabindex", "0");
+    expect(activeBadge.className).toContain("focus-visible:ring-2");
+    act(() => activeBadge.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(REPO_CARD_COPY.activeFlowsTooltip);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/excluding Merged\/Closed flows/);
+    act(() => activeBadge.blur());
+
+    const openBadge = within(betaCard).getByText("3 open");
+    expect(openBadge).toHaveAttribute("tabindex", "0");
+    expect(openBadge.className).toContain("focus-visible:ring-2");
+    act(() => openBadge.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(REPO_CARD_COPY.openTicketsTooltip);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/including Merged\/Closed flows/);
+    act(() => openBadge.blur());
+
     // Tooltips on mini pipeline segment, progress bar, and attention chip open on focus
     const specSegment = within(betaCard).getByText("Spec 1").closest("[tabindex='0']") as HTMLElement;
     expect(specSegment.className).toContain("focus-visible:ring-2");
@@ -1219,6 +1243,85 @@ describe("OverviewView filters, cards, and Inactive folding", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: FILTER_BAR.hideMergedLabel }));
     expect(screen.getByRole("region", { name: REPO_CARD_COPY.inactiveHeading })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Inactive/ })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("re-expands Inactive when the same auto-expand trigger is re-applied after a manual collapse and clear", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const client = newClient();
+    client.setQueryData(
+      ["overview"],
+      overviewFixture({
+        repositories: [
+          makeRepo({ repository: "acme/active", activeFlows: 1, flowsByStage: { Plan: 1 } }),
+          makeRepo({ repository: "acme/legacy" }),
+        ],
+        flows: [
+          makeFlow({ repository: "acme/active", slug: "live-flow", groupStage: "Plan" }),
+          makeFlow({ repository: "acme/legacy", slug: "old-slug", groupStage: "Merged/Closed" }),
+        ],
+      }),
+    );
+
+    renderView(client, "/");
+
+    const toggle = () => screen.getByRole("button", { name: /Inactive/ });
+    const triggers = [
+      {
+        label: "hideMerged off",
+        activate: () => fireEvent.click(screen.getByRole("checkbox", { name: FILTER_BAR.hideMergedLabel })),
+        clear: () => fireEvent.click(screen.getByRole("checkbox", { name: FILTER_BAR.hideMergedLabel })),
+      },
+      {
+        label: "stage=Merged/Closed",
+        activate: () =>
+          fireEvent.change(screen.getByRole("combobox", { name: FILTER_BAR.stageLabel }), {
+            target: { value: "Merged/Closed" },
+          }),
+        clear: () =>
+          fireEvent.change(screen.getByRole("combobox", { name: FILTER_BAR.stageLabel }), {
+            target: { value: "" },
+          }),
+      },
+      {
+        label: "matching repo",
+        activate: () =>
+          fireEvent.change(screen.getByRole("combobox", { name: FILTER_BAR.repoLabel }), {
+            target: { value: "acme/legacy" },
+          }),
+        clear: () =>
+          fireEvent.change(screen.getByRole("combobox", { name: FILTER_BAR.repoLabel }), {
+            target: { value: "" },
+          }),
+      },
+      {
+        label: "matching q",
+        activate: () =>
+          fireEvent.change(screen.getByRole("searchbox", { name: FILTER_BAR.searchLabel }), {
+            target: { value: "old-" },
+          }),
+        clear: () =>
+          fireEvent.change(screen.getByRole("searchbox", { name: FILTER_BAR.searchLabel }), {
+            target: { value: "" },
+          }),
+      },
+    ];
+
+    for (const trigger of triggers) {
+      trigger.activate();
+      expect(toggle(), `${trigger.label}: initial auto-expand`).toHaveAttribute("aria-expanded", "true");
+
+      fireEvent.click(toggle());
+      expect(toggle(), `${trigger.label}: manual collapse`).toHaveAttribute("aria-expanded", "false");
+
+      trigger.clear();
+      expect(toggle(), `${trigger.label}: cleared`).toHaveAttribute("aria-expanded", "false");
+
+      trigger.activate();
+      expect(toggle(), `${trigger.label}: repeated auto-expand`).toHaveAttribute("aria-expanded", "true");
+
+      trigger.clear();
+      expect(toggle(), `${trigger.label}: reset`).toHaveAttribute("aria-expanded", "false");
+    }
   });
 
   it("gives every filter control a visible focus ring", () => {

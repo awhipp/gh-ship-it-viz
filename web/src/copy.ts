@@ -150,6 +150,10 @@ export const REPO_CARD_COPY = {
   emptyAttentionAll: "Nothing needs attention right now.",
   emptyAttentionStage: "No flows need attention in this stage.",
   emptyAttentionFiltered: "No flows need attention for the current filters.",
+  attentionCountTooltip:
+    "Attention items matching the current filters. A flow appears once per reason.",
+  activeFlowsTooltip: "Flows in this repository, excluding Merged/Closed flows.",
+  openTicketsTooltip: "Open tickets in this repository, including Merged/Closed flows.",
 } as const;
 
 export interface FlowBadgeMeta {

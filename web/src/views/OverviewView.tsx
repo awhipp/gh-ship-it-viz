@@ -214,6 +214,9 @@ export function OverviewView() {
     key: autoExpandKey,
     open: shouldAutoExpandInactive,
   }));
+  if (inactiveToggle.key !== autoExpandKey) {
+    setInactiveToggle({ key: autoExpandKey, open: shouldAutoExpandInactive });
+  }
   const inactiveOpen =
     inactiveToggle.key === autoExpandKey ? inactiveToggle.open : shouldAutoExpandInactive;
 
@@ -652,7 +655,16 @@ function AttentionInbox({
         <h2 id="attention-heading" className="text-base font-semibold">
           Needs attention
         </h2>
-        <Badge className="tabular-nums text-muted-foreground">{visibleAttention.length}</Badge>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge tabIndex={0} className={`tabular-nums text-muted-foreground ${focusRing}`}>
+              {visibleAttention.length}
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-xs">
+            {REPO_CARD_COPY.attentionCountTooltip}
+          </TooltipContent>
+        </Tooltip>
       </div>
       {visibleAttention.length === 0 ? (
         <Card className="p-4 text-sm text-muted-foreground">{emptyMessage}</Card>
@@ -750,8 +762,26 @@ const RepoCard = memo(function RepoCard({
           >
             {repo.repository}
           </Link>
-          <Badge className="tabular-nums">{`${repo.activeFlows} active`}</Badge>
-          <Badge className="tabular-nums text-muted-foreground">{`${repo.openTickets} open`}</Badge>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge tabIndex={0} className={`tabular-nums ${focusRing}`}>
+                {`${repo.activeFlows} active`}
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-xs">
+              {REPO_CARD_COPY.activeFlowsTooltip}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge tabIndex={0} className={`tabular-nums text-muted-foreground ${focusRing}`}>
+                {`${repo.openTickets} open`}
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-xs">
+              {REPO_CARD_COPY.openTicketsTooltip}
+            </TooltipContent>
+          </Tooltip>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
