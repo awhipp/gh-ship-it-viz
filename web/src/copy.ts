@@ -198,3 +198,37 @@ export const REPO_BOARD_COPY = {
   mergedToggleTooltip: "Show or hide merged or closed flows.",
   mergedLockedTooltip: "Showing merged or closed flows while Stage is set to Merged/Closed.",
 } as const;
+
+export const FLOW_COUNTERS = {
+  open: {
+    label: "Open",
+    tooltip: "Open tickets currently tracked in this flow.",
+  },
+  closed: {
+    label: "Closed",
+    tooltip: "Closed tickets completed in this flow.",
+  },
+  openValidated: {
+    label: "Open validated",
+    tooltip: "Open tickets in this flow marked as validated.",
+  },
+  currentStage: {
+    label: "Current stage",
+    tooltip: "The derived pipeline stage for this flow.",
+  },
+  upNext: {
+    label: "Up next",
+    tooltip: TERM_TOOLTIPS.upNext,
+  },
+  openBlockers: {
+    label: "Open blockers",
+    tooltip: "Distinct open issues blocking open tickets in this flow.",
+  },
+} as const;
+
+export function currentStageTooltip(stage: string | null): string {
+  if (!stage) {
+    return `${FLOW_COUNTERS.currentStage.tooltip} No current stage is set.`;
+  }
+  return `${stage} — ${stageDescription(stage)}`;
+}

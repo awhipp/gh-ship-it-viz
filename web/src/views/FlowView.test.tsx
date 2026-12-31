@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { FlowView } from "./FlowView";
 import * as format from "./format";
 import * as flowLayout from "./flowLayout";
+import { stageDescription, TERM_TOOLTIPS } from "../copy";
 import { flowFixture } from "../test/fixtures";
 
 function issueList() {
@@ -47,8 +48,66 @@ describe("FlowView", () => {
 
     expect(await screen.findByRole("heading", { name: "Issues" })).toBeInTheDocument();
     expect(within(issueList()).getByText("#12 Build")).toBeInTheDocument();
-    expect(screen.getByText("Frontier ticket")).toBeInTheDocument();
+    expect(screen.getByText("Up next")).toBeInTheDocument();
+    expect(screen.queryByText("Frontier ticket")).not.toBeInTheDocument();
     expect(screen.getByText("#12")).toBeInTheDocument();
+  });
+
+  it("shows plain-language tooltips on keyboard focus for all flow-view counters", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse(flowFixture())));
+
+    renderView(newClient());
+
+    await screen.findByRole("heading", { name: "Issues" });
+    const expectedCounters: { label: string; tooltip: string | RegExp }[] = [
+      { label: "Open", tooltip: /open tickets/i },
+      { label: "Closed", tooltip: /closed tickets/i },
+      { label: "Open validated", tooltip: /validated/i },
+      { label: "Current stage", tooltip: stageDescription("Implement") },
+      { label: "Up next", tooltip: TERM_TOOLTIPS.upNext },
+      { label: "Open blockers", tooltip: /open issues blocking/i },
+    ];
+
+    for (const { label, tooltip } of expectedCounters) {
+      const trigger = screen.getByText(label).closest("[tabindex='0']") as HTMLElement | null;
+      expect(trigger).not.toBeNull();
+      expect(trigger).toHaveClass("focus-visible:ring-2");
+
+      act(() => trigger!.focus());
+      expect(await screen.findByRole("tooltip")).toHaveTextContent(tooltip);
+      act(() => trigger!.blur());
+    }
+    expect(screen.queryByText("Frontier ticket")).not.toBeInTheDocument();
+  });
+
+  it("shows a fallback tooltip when current stage is null", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          flowFixture({
+            totals: {
+              closed: 0,
+              open: 0,
+              openValidated: 0,
+              currentStage: null,
+              frontierTicket: null,
+              openBlockers: [],
+            },
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    await screen.findByRole("heading", { name: "Issues" });
+    const trigger = screen.getByText("Current stage").closest("[tabindex='0']") as HTMLElement | null;
+    expect(trigger).not.toBeNull();
+    expect(trigger).toHaveClass("focus-visible:ring-2");
+
+    act(() => trigger!.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(/no current stage/i);
   });
 
   it("shows the flow read error as a warning banner", async () => {
