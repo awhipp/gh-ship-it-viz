@@ -19,14 +19,43 @@ export function repoFixture(overrides: Partial<RepoDocument> = {}): RepoDocument
     ...envelope,
     state: "ready",
     repository: "acme/widgets",
+    totals: {
+      flowsByStage: { Implement: 1, Review: 1 },
+      openTickets: 0,
+      closedTickets: 0,
+      blockedTickets: 0,
+      openPullRequests: 1,
+    },
     groups: [
       {
         stage: "Implement",
-        flows: [{ slug: "alpha", badges: [{ text: "PR open" }], readError: "", refreshing: false }],
+        flows: [
+          {
+            slug: "alpha",
+            stage: "Implement",
+            badges: [{ text: "PR open" }],
+            ticketCounts: null,
+            blockedTickets: 0,
+            openPullRequest: true,
+            readError: "",
+            refreshing: false,
+          },
+        ],
       },
       {
         stage: "Review",
-        flows: [{ slug: "beta", badges: [], readError: "gh: rate limited", refreshing: false }],
+        flows: [
+          {
+            slug: "beta",
+            stage: "Review",
+            badges: [],
+            ticketCounts: null,
+            blockedTickets: 0,
+            openPullRequest: false,
+            readError: "gh: rate limited",
+            refreshing: false,
+          },
+        ],
       },
     ],
     ...overrides,
@@ -58,6 +87,8 @@ export function overviewFixture(overrides: Partial<Overview> = {}): Overview {
         flowsByStage: { Plan: 1, Implement: 1 },
       },
     ],
+    attention: [],
+    flows: [],
     ...overrides,
   };
 }

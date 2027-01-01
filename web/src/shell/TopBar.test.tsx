@@ -188,7 +188,18 @@ describe("TopBar", () => {
         groups: [
           {
             stage: "Implement",
-            flows: [{ slug: "alpha", badges: [], readError: "", refreshing: false }],
+            flows: [
+              {
+                slug: "alpha",
+                stage: "Implement",
+                badges: [],
+                ticketCounts: null,
+                blockedTickets: 0,
+                openPullRequest: false,
+                readError: "",
+                refreshing: false,
+              },
+            ],
           },
         ],
       }),
@@ -204,7 +215,18 @@ describe("TopBar", () => {
           groups: [
             {
               stage: "Implement",
-              flows: [{ slug: "alpha", badges: [], readError: "", refreshing: true }],
+              flows: [
+                {
+                  slug: "alpha",
+                  stage: "Implement",
+                  badges: [],
+                  ticketCounts: null,
+                  blockedTickets: 0,
+                  openPullRequest: false,
+                  readError: "",
+                  refreshing: true,
+                },
+              ],
             },
           ],
         }),

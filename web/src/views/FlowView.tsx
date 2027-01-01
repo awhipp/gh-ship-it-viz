@@ -6,12 +6,17 @@ import type { FlowTotals, Issue } from "../api/types";
 import { Banner } from "../components/Banner";
 import { Badge } from "../components/ui/badge";
 import { Card } from "../components/ui/card";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
+import { currentStageTooltip, FLOW_COUNTERS } from "../copy";
 import { EnvelopeNotices } from "./EnvelopeNotices";
 import { NotFoundView } from "./NotFoundView";
 import { ProgressSteps, shouldShowProgress } from "./ProgressSteps";
 import { FlowSkeleton } from "./FlowSkeleton";
 import { FlowDiagram } from "./FlowDiagram";
 import { blockerText } from "./format";
+
+const focusRing =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background";
 
 export function FlowView() {
   const { owner = "", repo = "", slug = "" } = useParams();
@@ -73,21 +78,50 @@ export function FlowView() {
 }
 
 function Counters({ totals }: { totals: FlowTotals }) {
-  const counters: [string, string | number][] = [
-    ["Open", totals.open],
-    ["Closed", totals.closed],
-    ["Open validated", totals.openValidated],
-    ["Current stage", totals.currentStage ?? "none"],
-    ["Frontier ticket", totals.frontierTicket === null ? "none" : `#${totals.frontierTicket}`],
-    ["Open blockers", totals.openBlockers.length],
+  const counters: { label: string; value: string | number; tooltip: string }[] = [
+    {
+      label: FLOW_COUNTERS.open.label,
+      value: totals.open,
+      tooltip: FLOW_COUNTERS.open.tooltip,
+    },
+    {
+      label: FLOW_COUNTERS.closed.label,
+      value: totals.closed,
+      tooltip: FLOW_COUNTERS.closed.tooltip,
+    },
+    {
+      label: FLOW_COUNTERS.openValidated.label,
+      value: totals.openValidated,
+      tooltip: FLOW_COUNTERS.openValidated.tooltip,
+    },
+    {
+      label: FLOW_COUNTERS.currentStage.label,
+      value: totals.currentStage ?? "none",
+      tooltip: currentStageTooltip(totals.currentStage),
+    },
+    {
+      label: FLOW_COUNTERS.upNext.label,
+      value: totals.frontierTicket === null ? "none" : `#${totals.frontierTicket}`,
+      tooltip: FLOW_COUNTERS.upNext.tooltip,
+    },
+    {
+      label: FLOW_COUNTERS.openBlockers.label,
+      value: totals.openBlockers.length,
+      tooltip: FLOW_COUNTERS.openBlockers.tooltip,
+    },
   ];
   return (
     <dl className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
-      {counters.map(([label, value]) => (
-        <Card key={label} className="p-4">
-          <dt className="text-sm text-muted-foreground">{label}</dt>
-          <dd className="font-medium">{value}</dd>
-        </Card>
+      {counters.map(({ label, value, tooltip }) => (
+        <Tooltip key={label}>
+          <TooltipTrigger asChild>
+            <Card tabIndex={0} className={`p-4 transition-colors ${focusRing}`}>
+              <dt className="text-sm text-muted-foreground">{label}</dt>
+              <dd className="font-medium">{value}</dd>
+            </Card>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-xs">{tooltip}</TooltipContent>
+        </Tooltip>
       ))}
     </dl>
   );

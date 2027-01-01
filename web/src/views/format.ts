@@ -1,15 +1,8 @@
 import type { Blocker, StageGroup } from "../api/types";
-
-const stageOrder = ["Plan", "Spec", "Tickets", "Implement", "Review", "Awaiting merge", "Merged/Closed", "Loading", "Unknown"];
+import { STAGE_ORDER } from "../copy";
 
 export function stageNames(byStage: Record<string, number>): string[] {
-  return stageOrder.filter((stage) => byStage[stage] > 0);
-}
-
-export function stageText(byStage: Record<string, number>): string {
-  return stageNames(byStage)
-    .map((stage) => `${stage} ${byStage[stage]}`)
-    .join(", ") || "none";
+  return STAGE_ORDER.filter((stage) => byStage[stage] > 0);
 }
 
 export function groupHeading(group: StageGroup): string {

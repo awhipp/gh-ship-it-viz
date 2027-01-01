@@ -281,9 +281,9 @@ func TestOverviewReadyEncodesEnvelopeAndSummaries(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
-	for _, key := range []string{`"artifacts"`, `"labels"`, `"blockers"`, `"flows"`} {
+	for _, key := range []string{`"artifacts"`, `"issues"`, `"labels"`, `"blockers"`, `"edges"`, `"unread"`} {
 		if strings.Contains(body, key) {
-			t.Errorf("overview JSON contains per-issue or flow key %s", key)
+			t.Errorf("overview JSON contains forbidden per-issue key %s", key)
 		}
 	}
 
