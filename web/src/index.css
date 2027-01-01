@@ -24,6 +24,16 @@
   --diagram-process: #6e7781;
   --diagram-blocked: #cf222e;
   --diagram-frontier: #0969da;
+  --diagram-active-border: #0969da;
+  --diagram-edge-active: #0969da;
+  --diagram-edge-dim: #858e98;
+  --diagram-dim-bg: #f6f8fa;
+  --diagram-dim-text: #59636e;
+  --diagram-dim-border: #858e98;
+  --diagram-legend-bg: #f6f8fa;
+  --diagram-legend-border: #6e7781;
+  --diagram-sheet-bg: #ffffff;
+  --diagram-sheet-border: #6e7781;
   --status-done: #dafbe1;
   --status-done-foreground: #116329;
   --status-done-border: #1a7f37;
@@ -74,6 +84,16 @@
   --diagram-process: #7d8590;
   --diagram-blocked: #f85149;
   --diagram-frontier: #58a6ff;
+  --diagram-active-border: #58a6ff;
+  --diagram-edge-active: #58a6ff;
+  --diagram-edge-dim: #6e7681;
+  --diagram-dim-bg: #161b22;
+  --diagram-dim-text: #8b949e;
+  --diagram-dim-border: #6e7681;
+  --diagram-legend-bg: #161b22;
+  --diagram-legend-border: #7d8590;
+  --diagram-sheet-bg: #0d1117;
+  --diagram-sheet-border: #7d8590;
   --status-done: #0f2d1a;
   --status-done-foreground: #7ee787;
   --status-done-border: #3fb950;
@@ -216,6 +236,53 @@ body {
 .diagram-edge-process .react-flow__edge-path {
   stroke: var(--diagram-process);
   stroke-dasharray: 5 4;
+}
+
+.diagram-node[data-highlight="active"] {
+  border-color: var(--diagram-active-border);
+  box-shadow: 0 0 0 2px var(--diagram-active-border);
+}
+
+.diagram-node[data-highlight="dimmed"] {
+  background: var(--diagram-dim-bg);
+  border-color: var(--diagram-dim-border);
+  color: var(--diagram-dim-text);
+  box-shadow: none;
+}
+
+.diagram-node[data-highlight="dimmed"] .diagram-title {
+  color: var(--diagram-dim-text);
+}
+
+.react-flow__edge[data-highlight="active"] .react-flow__edge-path {
+  stroke: var(--diagram-edge-active);
+  stroke-width: 2.5;
+}
+
+.react-flow__edge[data-highlight="dimmed"] .react-flow__edge-path {
+  stroke: var(--diagram-edge-dim);
+}
+
+.diagram-legend {
+  background: var(--diagram-legend-bg);
+  border-color: var(--diagram-legend-border);
+}
+
+.diagram-legend-frontier {
+  border-color: var(--diagram-line);
+  background: var(--diagram-node);
+  box-shadow: 0 0 0 2px var(--diagram-frontier);
+}
+
+.diagram-legend-external {
+  border-color: var(--diagram-line);
+  background: var(--diagram-muted);
+  border-style: dashed;
+}
+
+.flow-detail-sheet {
+  background: var(--diagram-sheet-bg);
+  border-left-color: var(--diagram-sheet-border);
 }
 
 .react-flow {

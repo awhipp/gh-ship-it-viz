@@ -264,6 +264,52 @@ export const FLOW_VIEW_COPY = {
   branchLabel: "Branch",
 } as const;
 
+export interface DiagramLegendStatusItem {
+  status: StatusChipKey;
+  label: string;
+  description: string;
+}
+
+export const DIAGRAM_LEGEND = {
+  heading: "Legend",
+  statusesHeading: "Node statuses",
+  markersHeading: "Cards and edges",
+  statuses: [
+    { status: "done", label: "Done", description: "closed item" },
+    { status: "blocked", label: "Blocked", description: "open blocker" },
+    { status: "ready", label: "Ready", description: "unblocked ticket or bug" },
+    { status: "validated", label: "Validated", description: "passed validation" },
+    { status: "reviewed", label: "Reviewed", description: "passed review" },
+    { status: "open", label: "Open", description: "open item or pull request" },
+    { status: "merged", label: "Merged", description: "merged pull request" },
+    { status: "closed", label: "Closed", description: "closed unmerged pull request" },
+  ] as readonly DiagramLegendStatusItem[],
+  frontier: {
+    tag: "Up next",
+    label: "Frontier item (accent ring)",
+  },
+  external: {
+    label: "External blocker (dashed card)",
+  },
+  blocksEdge: {
+    label: "Blocks edge (solid)",
+  },
+  processEdge: {
+    label: "Process edge (dashed)",
+  },
+} as const;
+
+export const DETAIL_SHEET_COPY = {
+  closeLabel: "Close details",
+  labelsHeading: "Labels",
+  noLabels: "No labels",
+  blockedByHeading: "Blocked by",
+  blockingHeading: "Blocking",
+  none: "None",
+  openOnGitHub: "Open on GitHub",
+  dialogLabel: (number: number, title: string) => `Details for #${number} ${title}`,
+} as const;
+
 const TITLE_PREFIX_RE = /^\[[^\]\s]+\]\s+(?:map|decision(?:\s+ticket)?|spec|ticket|bug):\s*/i;
 
 export function stripTitlePrefix(title: string): string {

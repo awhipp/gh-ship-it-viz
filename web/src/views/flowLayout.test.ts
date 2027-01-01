@@ -1,7 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { MarkerType } from "@xyflow/react";
 import type { Graph, GraphEdge, GraphNode } from "../api/types";
-import { graphSignature, layoutGraph, NODE_HEIGHT, NODE_WIDTH } from "./flowLayout";
+import {
+  graphSignature,
+  layoutGraph,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  relatedSubgraph,
+} from "./flowLayout";
 import { flowFixture } from "../test/fixtures";
 
 function overlaps(
@@ -189,6 +195,45 @@ describe("graphSignature", () => {
       graphSignature(a),
     );
     expect(graphSignature({ ...a, edges: [{ from: 7, to: 12, kind: "process" }] })).not.toBe(graphSignature(a));
+  });
+});
+
+describe("relatedSubgraph", () => {
+  it("returns the start node plus direct and transitive upstream and downstream nodes and edges across blocks and process edges while excluding siblings and unrelated nodes", () => {
+    const edges: GraphEdge[] = [
+      { from: 1, to: 2, kind: "process" },
+      { from: 2, to: 3, kind: "process" },
+      { from: 2, to: 9, kind: "process" },
+      { from: 3, to: 4, kind: "blocks" },
+      { from: 4, to: 5, kind: "process" },
+      { from: 20, to: 21, kind: "blocks" },
+    ];
+
+    const result = relatedSubgraph(edges, 3);
+    expect(result.nodeIds).toEqual(new Set([1, 2, 3, 4, 5]));
+    expect(result.edgeIds).toEqual(new Set(["1-2", "2-3", "3-4", "4-5"]));
+  });
+
+  it("returns only the start node and no edges when isolated", () => {
+    const edges: GraphEdge[] = [{ from: 1, to: 2, kind: "blocks" }];
+
+    const result = relatedSubgraph(edges, 99);
+    expect(result.nodeIds).toEqual(new Set([99]));
+    expect(result.edgeIds).toEqual(new Set());
+  });
+
+  it("terminates cleanly on cyclic graphs and includes traversed cycle edges", () => {
+    const edges: GraphEdge[] = [
+      { from: 1, to: 2, kind: "blocks" },
+      { from: 2, to: 3, kind: "process" },
+      { from: 3, to: 1, kind: "blocks" },
+      { from: 3, to: 4, kind: "process" },
+      { from: 5, to: 6, kind: "blocks" },
+    ];
+
+    const result = relatedSubgraph(edges, 1);
+    expect(result.nodeIds).toEqual(new Set([1, 2, 3, 4]));
+    expect(result.edgeIds).toEqual(new Set(["1-2", "2-3", "3-1", "3-4"]));
   });
 });
 

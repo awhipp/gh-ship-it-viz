@@ -1,5 +1,5 @@
 import * as dagre from "@dagrejs/dagre";
-import { MarkerType, type Edge, type Node } from "@xyflow/react";
+import { MarkerType, Position, type Edge, type Node } from "@xyflow/react";
 import type { Graph, GraphEdge, GraphNode, GraphNodeKind } from "../api/types";
 import { stripTitlePrefix } from "../copy";
 
@@ -90,6 +90,10 @@ export function layoutGraph(
       position: { x: placed.x - placed.width / 2, y: placed.y - placed.height / 2 },
       width: placed.width,
       height: placed.height,
+      handles: [
+        { type: "target", position: Position.Left, x: 0, y: placed.height / 2 },
+        { type: "source", position: Position.Right, x: placed.width, y: placed.height / 2 },
+      ],
       data: {
         number: n.number,
         kind: n.kind,
@@ -121,5 +125,47 @@ export function layoutGraph(
   });
 
   return { nodes, edges };
+}
+
+export function relatedSubgraph(
+  edges: GraphEdge[],
+  startId: number,
+): { nodeIds: Set<number>; edgeIds: Set<string> } {
+  const nodeIds = new Set<number>([startId]);
+  const edgeIds = new Set<string>();
+
+  const visitedUp = new Set<number>([startId]);
+  const upQueue: number[] = [startId];
+  while (upQueue.length > 0) {
+    const current = upQueue.shift()!;
+    for (const edge of edges) {
+      if (edge.to === current) {
+        edgeIds.add(`${edge.from}-${edge.to}`);
+        if (!visitedUp.has(edge.from)) {
+          visitedUp.add(edge.from);
+          nodeIds.add(edge.from);
+          upQueue.push(edge.from);
+        }
+      }
+    }
+  }
+
+  const visitedDown = new Set<number>([startId]);
+  const downQueue: number[] = [startId];
+  while (downQueue.length > 0) {
+    const current = downQueue.shift()!;
+    for (const edge of edges) {
+      if (edge.from === current) {
+        edgeIds.add(`${edge.from}-${edge.to}`);
+        if (!visitedDown.has(edge.to)) {
+          visitedDown.add(edge.to);
+          nodeIds.add(edge.to);
+          downQueue.push(edge.to);
+        }
+      }
+    }
+  }
+
+  return { nodeIds, edgeIds };
 }
 
