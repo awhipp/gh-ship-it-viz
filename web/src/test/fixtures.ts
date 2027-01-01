@@ -101,6 +101,8 @@ export function flowFixture(overrides: Partial<FlowDocument> = {}): FlowDocument
     slug: "alpha",
     stage: "Implement",
     badges: [],
+    branch: "feat/alpha",
+    pullRequest: null,
     readError: "",
     refreshing: false,
     totals: {
@@ -120,12 +122,23 @@ export function flowFixture(overrides: Partial<FlowDocument> = {}): FlowDocument
       edges: [{ from: 7, to: 12 }],
     },
     issues: [
-      { number: 11, title: "Plan", state: "CLOSED", kind: "ticket", blockers: [], frontier: false },
+      {
+        number: 11,
+        title: "Plan",
+        url: "https://github.com/acme/widgets/issues/11",
+        state: "CLOSED",
+        kind: "ticket",
+        labels: ["ship-it:ticket", "ship-it:validated"],
+        blockers: [],
+        frontier: false,
+      },
       {
         number: 12,
         title: "Build",
+        url: "https://github.com/acme/widgets/issues/12",
         state: "OPEN",
         kind: "ticket",
+        labels: ["ship-it:ticket"],
         blockers: [{ number: 7, title: "Gate", url: "", state: "OPEN" }],
         frontier: true,
       },

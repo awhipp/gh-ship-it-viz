@@ -1097,16 +1097,16 @@ func issueToArtifact(iss flow.Issue, kind string) snapshot.Artifact {
 	}
 	if kind == snapshot.KindTicket {
 		a.Frontier = iss.Frontier
-		if len(iss.Blockers) > 0 {
-			a.Blockers = make([]snapshot.Blocker, 0, len(iss.Blockers))
-			for _, b := range iss.Blockers {
-				a.Blockers = append(a.Blockers, snapshot.Blocker{
-					Number: b.Number,
-					Title:  b.Title,
-					URL:    b.URL,
-					State:  b.State,
-				})
-			}
+	}
+	if (kind == snapshot.KindTicket || kind == snapshot.KindBug) && len(iss.Blockers) > 0 {
+		a.Blockers = make([]snapshot.Blocker, 0, len(iss.Blockers))
+		for _, b := range iss.Blockers {
+			a.Blockers = append(a.Blockers, snapshot.Blocker{
+				Number: b.Number,
+				Title:  b.Title,
+				URL:    b.URL,
+				State:  b.State,
+			})
 		}
 	}
 	return a

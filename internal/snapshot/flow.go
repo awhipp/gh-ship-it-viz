@@ -15,6 +15,7 @@ const (
 )
 
 const (
+	labelTicket    = "ship-it:ticket"
 	labelValidated = "ship-it:validated"
 	labelReviewed  = "ship-it:reviewed"
 )
@@ -67,32 +68,42 @@ type FlowTotals struct {
 // FlowDocument is the document served for one flow. It carries the per-issue records the slug view draws.
 type FlowDocument struct {
 	Envelope
-	Repository string     `json:"repository"`
-	Slug       string     `json:"slug"`
-	Stage      *string    `json:"stage"`
-	Badges     []Badge    `json:"badges"`
-	ReadError  string     `json:"readError"`
-	Refreshing bool       `json:"refreshing"`
-	Totals     FlowTotals `json:"totals"`
-	Issues     []Issue    `json:"issues"`
-	Graph      Graph      `json:"graph"`
+	Repository  string       `json:"repository"`
+	Slug        string       `json:"slug"`
+	Stage       *string      `json:"stage"`
+	Badges      []Badge      `json:"badges"`
+	Branch      string       `json:"branch"`
+	PullRequest *PullRequest `json:"pullRequest"`
+	ReadError   string       `json:"readError"`
+	Refreshing  bool         `json:"refreshing"`
+	Totals      FlowTotals   `json:"totals"`
+	Issues      []Issue      `json:"issues"`
+	Graph       Graph        `json:"graph"`
 }
 
 // BuildFlow derives the document for f. A flow missing from the snapshot, such as f in a pending snapshot, yields empty lists.
 func BuildFlow(f Flow, base Snapshot) FlowDocument {
-	d := FlowDocument{
-		Envelope:   envelopeOf(base),
-		Repository: f.Repository,
-		Slug:       f.Slug,
-		Stage:      f.Stage,
-		Badges:     append([]Badge{}, f.Badges...),
-		ReadError:  f.ReadError,
-		Refreshing: f.Refreshing,
-		Totals:     FlowTotals{CurrentStage: f.Stage, OpenBlockers: []Blocker{}},
-		Issues:     make([]Issue, 0, len(f.Artifacts)),
-		Graph:      BuildGraph(f.Artifacts),
+	deduped := dedupeArtifacts(f.Artifacts)
+	var pr *PullRequest
+	if f.PullRequest != nil {
+		cp := *f.PullRequest
+		pr = &cp
 	}
-	for _, a := range f.Artifacts {
+	d := FlowDocument{
+		Envelope:    envelopeOf(base),
+		Repository:  f.Repository,
+		Slug:        f.Slug,
+		Stage:       f.Stage,
+		Badges:      append([]Badge{}, f.Badges...),
+		Branch:      f.Branch,
+		PullRequest: pr,
+		ReadError:   f.ReadError,
+		Refreshing:  f.Refreshing,
+		Totals:      FlowTotals{CurrentStage: f.Stage, OpenBlockers: []Blocker{}},
+		Issues:      make([]Issue, 0, len(deduped)),
+		Graph:       BuildGraph(deduped),
+	}
+	for _, a := range deduped {
 		d.Issues = append(d.Issues, Issue{
 			Number:   a.Number,
 			Title:    a.Title,
@@ -108,10 +119,78 @@ func BuildFlow(f Flow, base Snapshot) FlowDocument {
 		d.Totals.Closed = f.TicketCounts.Closed
 		d.Totals.Open = f.TicketCounts.Open
 		d.Totals.OpenValidated = f.TicketCounts.OpenValidated
-		d.Totals.FrontierTicket = frontierTicket(f.Artifacts)
-		d.Totals.OpenBlockers = openBlockers(f.Artifacts)
+		d.Totals.FrontierTicket = frontierTicket(deduped)
+		d.Totals.OpenBlockers = openBlockers(deduped)
 	}
 	return d
+}
+
+// dedupeArtifacts returns at most one artifact per issue number in first-seen order.
+// Duplicate entries preserve KindBug, OR Frontier, and union labels and blockers without mutating inputs.
+func dedupeArtifacts(artifacts []Artifact) []Artifact {
+	out := make([]Artifact, 0, len(artifacts))
+	indexByNumber := make(map[int]int, len(artifacts))
+	for _, a := range artifacts {
+		if idx, exists := indexByNumber[a.Number]; exists {
+			merged := out[idx]
+			if a.Kind == KindBug {
+				merged.Kind = KindBug
+			}
+			merged.Frontier = merged.Frontier || a.Frontier
+			merged.Labels = unionStrings(merged.Labels, a.Labels)
+			merged.Blockers = unionBlockers(merged.Blockers, a.Blockers)
+			out[idx] = merged
+			continue
+		}
+		cp := a
+		if a.Labels != nil {
+			cp.Labels = make([]string, len(a.Labels))
+			copy(cp.Labels, a.Labels)
+		}
+		if a.Blockers != nil {
+			cp.Blockers = make([]Blocker, len(a.Blockers))
+			copy(cp.Blockers, a.Blockers)
+		}
+		indexByNumber[a.Number] = len(out)
+		out = append(out, cp)
+	}
+	return out
+}
+
+func unionStrings(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base))
+	for _, s := range base {
+		seen[s] = true
+	}
+	out := base
+	for _, s := range extra {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func unionBlockers(base, extra []Blocker) []Blocker {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[int]bool, len(base))
+	for _, b := range base {
+		seen[b.Number] = true
+	}
+	out := base
+	for _, b := range extra {
+		if !seen[b.Number] {
+			seen[b.Number] = true
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // BuildGraph derives the diagram nodes and blocker edges from artifacts. Each blocker outside the
@@ -175,12 +254,13 @@ func frontierTicket(artifacts []Artifact) *int {
 	return nil
 }
 
-// openBlockers lists each blocker once that is OPEN and blocks an OPEN ticket.
+// openBlockers lists each blocker once that is OPEN and blocks an OPEN ticket or prepared bug.
 func openBlockers(artifacts []Artifact) []Blocker {
 	out := []Blocker{}
 	seen := make(map[int]bool)
 	for _, a := range artifacts {
-		if a.Kind != KindTicket || !strings.EqualFold(a.State, "OPEN") {
+		isTicket := a.Kind == KindTicket || slices.Contains(a.Labels, labelTicket)
+		if !isTicket || !strings.EqualFold(a.State, "OPEN") {
 			continue
 		}
 		for _, b := range a.Blockers {

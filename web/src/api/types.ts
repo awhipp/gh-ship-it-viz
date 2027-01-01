@@ -128,11 +128,20 @@ export interface Blocker {
   state: string;
 }
 
+export interface PullRequest {
+  number: number;
+  state: string;
+  url: string;
+  stale: boolean;
+}
+
 export interface Issue {
   number: number;
   title: string;
+  url: string;
   state: string;
   kind: string;
+  labels: string[];
   blockers: Blocker[];
   frontier: boolean;
 }
@@ -172,6 +181,8 @@ export interface FlowDocument extends Envelope {
   slug: string;
   stage: string | null;
   badges: { text: string }[];
+  branch: string;
+  pullRequest: PullRequest | null;
   readError: string;
   refreshing: boolean;
   totals: FlowTotals;

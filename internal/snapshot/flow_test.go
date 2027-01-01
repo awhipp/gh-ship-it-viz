@@ -228,3 +228,161 @@ func TestBuildFlowExposesRefreshingAndDiscoveredPlaceholderLinks(t *testing.T) {
 		t.Errorf("flow JSON = %s, want refreshing true", body)
 	}
 }
+
+func TestBuildFlowEmitsBranchAndNullablePullRequest(t *testing.T) {
+	withoutPR := BuildFlow(Flow{
+		Repository: "acme/api",
+		Slug:       "flow-a",
+		Branch:     "feat/flow-a",
+	}, Snapshot{State: StateReady})
+	body, err := json.Marshal(withoutPR)
+	if err != nil {
+		t.Fatalf("marshal without PR: %v", err)
+	}
+	if !strings.Contains(string(body), `"branch":"feat/flow-a"`) {
+		t.Errorf("flow JSON = %s, want branch feat/flow-a", body)
+	}
+	if !strings.Contains(string(body), `"pullRequest":null`) {
+		t.Errorf("flow JSON = %s, want pullRequest null", body)
+	}
+
+	inputPR := &PullRequest{Number: 99, State: "OPEN", URL: "https://github.com/acme/api/pull/99", Stale: true}
+	withPR := BuildFlow(Flow{
+		Repository:  "acme/api",
+		Slug:        "flow-a",
+		Branch:      "feat/flow-a",
+		PullRequest: inputPR,
+	}, Snapshot{State: StateReady})
+	if withPR.PullRequest == nil || *withPR.PullRequest != *inputPR {
+		t.Fatalf("pullRequest = %+v, want %+v", withPR.PullRequest, inputPR)
+	}
+	withPR.PullRequest.State = "CLOSED"
+	if inputPR.State != "OPEN" {
+		t.Errorf("mutating document PR mutated input PR: got %q, want OPEN", inputPR.State)
+	}
+}
+
+func TestBuildFlowDeduplicatesMultiLabelArtifactsPreferringBug(t *testing.T) {
+	b1 := Blocker{Number: 30, Title: "First", URL: "https://github.com/acme/api/issues/30", State: "OPEN"}
+	b2 := Blocker{Number: 31, Title: "Second", URL: "https://github.com/acme/api/issues/31", State: "OPEN"}
+	b3 := Blocker{Number: 32, Title: "Bug only", URL: "https://github.com/acme/api/issues/32", State: "OPEN"}
+
+	ticketLabels := []string{"ship-it:ticket", "ship-it:validated"}
+	bugLabels := []string{"ship-it:bug", "ship-it:ticket", "priority:high"}
+	ticketBlockers := []Blocker{b1, b2}
+	bugBlockers := []Blocker{b2, b3}
+
+	cases := []struct {
+		name         string
+		artifacts    []Artifact
+		wantOrder    []int
+		wantLabels   []string
+		wantBlockers []Blocker
+	}{
+		{
+			name: "ticket before bug",
+			artifacts: []Artifact{
+				{Number: 7, Title: "Setup", State: "CLOSED", Kind: KindTicket, Labels: []string{"ship-it:ticket"}},
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindTicket, Labels: ticketLabels, Blockers: ticketBlockers, Frontier: true},
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindBug, Labels: bugLabels, Blockers: bugBlockers},
+			},
+			wantOrder:    []int{7, 12},
+			wantLabels:   []string{"ship-it:ticket", "ship-it:validated", "ship-it:bug", "priority:high"},
+			wantBlockers: []Blocker{b1, b2, b3},
+		},
+		{
+			name: "bug before ticket",
+			artifacts: []Artifact{
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindBug, Labels: bugLabels, Blockers: bugBlockers},
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindTicket, Labels: ticketLabels, Blockers: ticketBlockers, Frontier: true},
+				{Number: 7, Title: "Setup", State: "CLOSED", Kind: KindTicket, Labels: []string{"ship-it:ticket"}},
+			},
+			wantOrder:    []int{12, 7},
+			wantLabels:   []string{"ship-it:bug", "ship-it:ticket", "priority:high", "ship-it:validated"},
+			wantBlockers: []Blocker{b2, b3, b1},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := BuildFlow(Flow{
+				Repository:   "acme/api",
+				Slug:         "flow-a",
+				TicketCounts: &TicketCounts{Closed: 1, Open: 1, OpenValidated: 1},
+				Artifacts:    tc.artifacts,
+			}, Snapshot{State: StateReady})
+
+			var gotOrder []int
+			for _, iss := range d.Issues {
+				gotOrder = append(gotOrder, iss.Number)
+			}
+			if !reflect.DeepEqual(gotOrder, tc.wantOrder) {
+				t.Fatalf("issue numbers = %v, want %v", gotOrder, tc.wantOrder)
+			}
+
+			var iss12 Issue
+			for _, iss := range d.Issues {
+				if iss.Number == 12 {
+					iss12 = iss
+				}
+			}
+			if iss12.Kind != KindBug {
+				t.Errorf("issue 12 kind = %q, want %q", iss12.Kind, KindBug)
+			}
+			if !iss12.Frontier {
+				t.Errorf("issue 12 frontier = false, want true")
+			}
+			if !reflect.DeepEqual(iss12.Labels, tc.wantLabels) {
+				t.Errorf("issue 12 labels = %v, want %v", iss12.Labels, tc.wantLabels)
+			}
+			if !reflect.DeepEqual(iss12.Blockers, tc.wantBlockers) {
+				t.Errorf("issue 12 blockers = %+v, want %+v", iss12.Blockers, tc.wantBlockers)
+			}
+
+			if d.Totals.FrontierTicket == nil || *d.Totals.FrontierTicket != 12 {
+				t.Errorf("frontierTicket = %v, want 12", d.Totals.FrontierTicket)
+			}
+			if len(d.Totals.OpenBlockers) != 3 {
+				t.Errorf("openBlockers len = %d (%+v), want 3", len(d.Totals.OpenBlockers), d.Totals.OpenBlockers)
+			}
+
+			inFlow12 := 0
+			for _, n := range d.Graph.Nodes {
+				if n.Number == 12 {
+					inFlow12++
+					if !n.Frontier {
+						t.Errorf("graph node 12 frontier = false, want true")
+					}
+				}
+			}
+			if inFlow12 != 1 {
+				t.Errorf("graph node 12 count = %d, want 1", inFlow12)
+			}
+
+			if len(ticketLabels) != 2 || len(bugLabels) != 3 || len(ticketBlockers) != 2 || len(bugBlockers) != 2 {
+				t.Errorf("input slices mutated during dedupe")
+			}
+		})
+	}
+}
+
+func TestOpenBlockersExcludesUnpreparedBug(t *testing.T) {
+	d := BuildFlow(Flow{
+		Repository:   "acme/api",
+		Slug:         "flow-a",
+		TicketCounts: &TicketCounts{Open: 0},
+		Artifacts: []Artifact{
+			{
+				Number:   15,
+				State:    "OPEN",
+				Kind:     KindBug,
+				Labels:   []string{"ship-it:bug"},
+				Blockers: []Blocker{{Number: 40, Title: "External", State: "OPEN"}},
+			},
+		},
+	}, Snapshot{State: StateReady})
+	if len(d.Totals.OpenBlockers) != 0 {
+		t.Errorf("openBlockers = %+v, want empty for unprepared bug", d.Totals.OpenBlockers)
+	}
+}
+

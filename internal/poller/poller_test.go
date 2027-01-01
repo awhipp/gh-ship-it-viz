@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/awhipp/gh-ship-it-viz/internal/discovery"
+	"github.com/awhipp/gh-ship-it-viz/internal/flow"
 	"github.com/awhipp/gh-ship-it-viz/internal/ghrunner"
 	"github.com/awhipp/gh-ship-it-viz/internal/snapshot"
 	"github.com/awhipp/gh-ship-it-viz/internal/stage"
@@ -2337,3 +2338,57 @@ func TestReadReposMarksCachedFlowsRefreshing(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueToArtifactCopiesBlockersForTicketsAndBugs(t *testing.T) {
+	iss := flow.Issue{
+		Number:   42,
+		Title:    "[flow-a] Bug: crash",
+		URL:      "https://github.com/acme/api/issues/42",
+		State:    "OPEN",
+		Labels:   []string{"ship-it:bug", "ship-it:ticket"},
+		Frontier: true,
+		Blockers: []flow.Blocker{
+			{Number: 12, Title: "Upstream", URL: "https://github.com/acme/api/issues/12", State: "OPEN"},
+		},
+	}
+	wantBlockers := []snapshot.Blocker{
+		{Number: 12, Title: "Upstream", URL: "https://github.com/acme/api/issues/12", State: "OPEN"},
+	}
+
+	bug := issueToArtifact(iss, snapshot.KindBug)
+	if bug.Frontier {
+		t.Errorf("bug.Frontier = true, want false")
+	}
+	if !reflect.DeepEqual(bug.Blockers, wantBlockers) {
+		t.Errorf("bug.Blockers = %+v, want %+v", bug.Blockers, wantBlockers)
+	}
+
+	ticket := issueToArtifact(iss, snapshot.KindTicket)
+	if !ticket.Frontier {
+		t.Errorf("ticket.Frontier = false, want true")
+	}
+	if !reflect.DeepEqual(ticket.Blockers, wantBlockers) {
+		t.Errorf("ticket.Blockers = %+v, want %+v", ticket.Blockers, wantBlockers)
+	}
+
+	spec := issueToArtifact(iss, snapshot.KindSpec)
+	if spec.Frontier || len(spec.Blockers) != 0 {
+		t.Errorf("spec artifact = %+v, want no frontier and no blockers", spec)
+	}
+
+	preparedRes := flow.Result{
+		Tickets: []flow.Issue{iss},
+		Bugs:    []flow.Issue{{Number: 42, Title: iss.Title, URL: iss.URL, State: iss.State, Labels: iss.Labels, Blockers: iss.Blockers}},
+	}
+	snapFlow := flowToSnapshot(discovery.Key{Repository: "acme/api", Slug: "flow-a"}, preparedRes)
+	if len(snapFlow.Artifacts) != 2 {
+		t.Fatalf("artifacts len = %d, want 2 (raw ticket and bug entries)", len(snapFlow.Artifacts))
+	}
+	if snapFlow.Artifacts[0].Kind != snapshot.KindTicket || !snapFlow.Artifacts[0].Frontier || !reflect.DeepEqual(snapFlow.Artifacts[0].Blockers, wantBlockers) {
+		t.Errorf("ticket entry = %+v, want kind=ticket frontier=true blockers=%+v", snapFlow.Artifacts[0], wantBlockers)
+	}
+	if snapFlow.Artifacts[1].Kind != snapshot.KindBug || snapFlow.Artifacts[1].Frontier || !reflect.DeepEqual(snapFlow.Artifacts[1].Blockers, wantBlockers) {
+		t.Errorf("bug entry = %+v, want kind=bug frontier=false blockers=%+v", snapFlow.Artifacts[1], wantBlockers)
+	}
+}
+
