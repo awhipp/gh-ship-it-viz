@@ -4,17 +4,6 @@ export interface FlowStatusChipProps extends StatusChipInput {
   className?: string;
 }
 
-const statusToneClasses: Record<StatusChipKey, string> = {
-  done: "border-border bg-muted text-muted-foreground",
-  merged: "border-info-border bg-info text-info-foreground",
-  closed: "border-border bg-muted text-muted-foreground",
-  blocked: "border-[var(--diagram-blocked)] bg-background text-[var(--diagram-blocked)]",
-  reviewed: "border-warning-border bg-warning text-warning-foreground",
-  validated: "border-info-border bg-info text-info-foreground",
-  ready: "border-[var(--diagram-frontier)] bg-background text-[var(--diagram-frontier)]",
-  open: "border-border bg-background text-foreground",
-};
-
 function StatusIcon({ status }: { status: StatusChipKey }) {
   switch (status) {
     case "done":
@@ -80,7 +69,7 @@ export function FlowStatusChip({
   return (
     <span
       data-status={meta.status}
-      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium leading-4 ${statusToneClasses[meta.status]} ${className}`}
+      className={`flow-status-chip inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium leading-4 ${className}`}
     >
       <StatusIcon status={meta.status} />
       <span>{meta.label}</span>

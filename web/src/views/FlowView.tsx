@@ -84,7 +84,9 @@ export function FlowView() {
         </Banner>
       )}
       <FlowHeader data={data} />
-      {data.graph.nodes.length > 0 && <FlowDiagram graph={data.graph} />}
+      {data.graph.nodes.length > 0 && (
+        <FlowDiagram graph={data.graph} pullRequestStale={data.pullRequest?.stale} />
+      )}
       <GroupedIssueList issues={data.issues} />
     </>
   );

@@ -115,11 +115,11 @@ export function flowFixture(overrides: Partial<FlowDocument> = {}): FlowDocument
     },
     graph: {
       nodes: [
-        { number: 11, title: "Plan", url: "https://github.com/acme/widgets/issues/11", state: "CLOSED", mark: "closed", frontier: false, external: false },
-        { number: 12, title: "Build", url: "https://github.com/acme/widgets/issues/12", state: "OPEN", mark: "blocked", frontier: true, external: false },
-        { number: 7, title: "Gate", url: "https://github.com/acme/widgets/issues/7", state: "OPEN", frontier: false, external: true },
+        { number: 11, title: "Plan", url: "https://github.com/acme/widgets/issues/11", state: "CLOSED", kind: "ticket", mark: "closed", frontier: false, external: false },
+        { number: 12, title: "Build", url: "https://github.com/acme/widgets/issues/12", state: "OPEN", kind: "ticket", mark: "blocked", frontier: true, external: false },
+        { number: 7, title: "Gate", url: "https://github.com/acme/widgets/issues/7", state: "OPEN", kind: "external", frontier: false, external: true, repo: "otherorg/shared" },
       ],
-      edges: [{ from: 7, to: 12 }],
+      edges: [{ from: 7, to: 12, kind: "blocks" }],
     },
     issues: [
       {

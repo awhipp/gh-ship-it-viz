@@ -355,8 +355,35 @@ describe("FlowView", () => {
 
     renderView(newClient());
 
-    expect(await screen.findByText("#7 Gate")).toBeInTheDocument();
-    expect(screen.getByText("#7 Gate").closest(".diagram-node")).toHaveClass("external");
+    const gateTitle = await screen.findByText("Gate");
+    const gateCard = gateTitle.closest(".diagram-node") as HTMLElement;
+    expect(gateCard).toHaveClass("external");
+    expect(within(gateCard).getByText("#7")).toBeInTheDocument();
+    expect(within(gateCard).getByText("otherorg/shared")).toBeInTheDocument();
+  });
+
+  it("passes pullRequest stale state into the flow diagram PR node", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse(
+          flowFixture({
+            pullRequest: { number: 55, state: "OPEN", url: "https://github.com/acme/widgets/pull/55", stale: true },
+            graph: {
+              nodes: [
+                { number: 55, title: "Pull request #55", url: "https://github.com/acme/widgets/pull/55", state: "OPEN", kind: "pr", mark: "open", frontier: false, external: false },
+              ],
+              edges: [],
+            },
+          }),
+        ),
+      ),
+    );
+
+    renderView(newClient());
+
+    const prTitle = await screen.findByText("Pull request #55");
+    expect(within(prTitle.closest(".diagram-node") as HTMLElement).getByText("stale")).toBeInTheDocument();
   });
 
   it("lays out the diagram once when a refetch returns unchanged data", async () => {
@@ -369,7 +396,7 @@ describe("FlowView", () => {
     const client = newClient();
 
     renderView(client);
-    await screen.findByText("#7 Gate");
+    await screen.findByText("Gate");
     await act(() => client.refetchQueries({ queryKey: ["flow", "acme", "widgets", "alpha"] }));
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -503,7 +530,7 @@ describe("FlowView", () => {
               openBlockers: [],
             },
             graph: {
-              nodes: [{ number: 42, title: "[cold] Spec", url: "https://github.com/acme/widgets/issues/42", state: "OPEN", frontier: false, external: false }],
+              nodes: [{ number: 42, title: "[cold] Spec", url: "https://github.com/acme/widgets/issues/42", state: "OPEN", kind: "spec", frontier: false, external: false }],
               edges: [],
             },
             issues: [{ number: 42, title: "[cold] Spec", url: "https://github.com/acme/widgets/issues/42", state: "OPEN", kind: "spec", labels: ["ship-it:spec"], blockers: [], frontier: false }],

@@ -1,4 +1,4 @@
-import type { AttentionReason, Issue } from "./api/types";
+import type { AttentionReason, GraphNodeKind, Issue } from "./api/types";
 
 export const STAGE_ORDER = [
   "Plan",
@@ -243,6 +243,16 @@ export const ISSUE_GROUPS: readonly IssueGroupDef[] = [
   { id: "tickets", heading: "Tickets", kinds: ["ticket"] },
   { id: "bugs", heading: "Bugs", kinds: ["bug"] },
 ];
+
+export const NODE_KIND_LABELS: Record<GraphNodeKind, string> = {
+  map: "Map",
+  decision: "Decision",
+  spec: "Spec",
+  ticket: "Ticket",
+  bug: "Bug",
+  pr: "Pull request",
+  external: "External",
+};
 
 export const FLOW_VIEW_COPY = {
   noStageSet: "No current stage is set.",

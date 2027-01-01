@@ -155,19 +155,33 @@ export interface FlowTotals {
   openBlockers: Blocker[];
 }
 
+export type GraphNodeKind =
+  | "map"
+  | "decision"
+  | "spec"
+  | "ticket"
+  | "bug"
+  | "pr"
+  | "external";
+
+export type GraphEdgeKind = "blocks" | "process";
+
 export interface GraphNode {
   number: number;
   title: string;
   url: string;
   state: string;
+  kind: GraphNodeKind;
   mark?: string;
   frontier: boolean;
   external: boolean;
+  repo?: string;
 }
 
 export interface GraphEdge {
   from: number;
   to: number;
+  kind: GraphEdgeKind;
 }
 
 export interface Graph {

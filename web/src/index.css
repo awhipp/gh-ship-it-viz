@@ -18,11 +18,36 @@
   --info-foreground: #0a3069;
   --info-border: #54aeff;
   --diagram-node: #f6f8fa;
-  --diagram-muted: #d0d7de;
+  --diagram-muted: #eaeef2;
   --diagram-text: #1f2328;
   --diagram-line: #59636e;
+  --diagram-process: #6e7781;
   --diagram-blocked: #cf222e;
   --diagram-frontier: #0969da;
+  --status-done: #dafbe1;
+  --status-done-foreground: #116329;
+  --status-done-border: #1a7f37;
+  --status-blocked: #ffebe9;
+  --status-blocked-foreground: #a40e26;
+  --status-blocked-border: #cf222e;
+  --status-ready: #ddf4ff;
+  --status-ready-foreground: #0550ae;
+  --status-ready-border: #0969da;
+  --status-validated: #dbeafe;
+  --status-validated-foreground: #1e40af;
+  --status-validated-border: #2563eb;
+  --status-reviewed: #fff8c5;
+  --status-reviewed-foreground: #4d2d00;
+  --status-reviewed-border: #9a6700;
+  --status-open: #f6f8fa;
+  --status-open-foreground: #24292f;
+  --status-open-border: #6e7781;
+  --status-merged: #fbefff;
+  --status-merged-foreground: #5a32a3;
+  --status-merged-border: #8250df;
+  --status-closed: #eaeef2;
+  --status-closed-foreground: #424a53;
+  --status-closed-border: #6e7781;
 }
 
 .dark {
@@ -46,8 +71,33 @@
   --diagram-muted: #21262d;
   --diagram-text: #e6edf3;
   --diagram-line: #8b949e;
+  --diagram-process: #7d8590;
   --diagram-blocked: #f85149;
   --diagram-frontier: #58a6ff;
+  --status-done: #0f2d1a;
+  --status-done-foreground: #7ee787;
+  --status-done-border: #3fb950;
+  --status-blocked: #3d1316;
+  --status-blocked-foreground: #ffa198;
+  --status-blocked-border: #f85149;
+  --status-ready: #0c2d6b;
+  --status-ready-foreground: #79c0ff;
+  --status-ready-border: #58a6ff;
+  --status-validated: #102a5c;
+  --status-validated-foreground: #a5d6ff;
+  --status-validated-border: #388bfd;
+  --status-reviewed: #342407;
+  --status-reviewed-foreground: #f2cc60;
+  --status-reviewed-border: #d29922;
+  --status-open: #161b22;
+  --status-open-foreground: #e6edf3;
+  --status-open-border: #8b949e;
+  --status-merged: #2a1746;
+  --status-merged-foreground: #d2a8ff;
+  --status-merged-border: #a371f7;
+  --status-closed: #21262d;
+  --status-closed-foreground: #c9d1d9;
+  --status-closed-border: #8b949e;
 }
 
 @theme inline {
@@ -77,21 +127,15 @@ body {
 
 .diagram-node {
   box-sizing: border-box;
-  height: 100%;
-  padding: 6px 10px;
   border: 1.5px solid var(--diagram-line);
-  border-radius: 4px;
   background: var(--diagram-node);
   color: var(--diagram-text);
-  font-size: 13px;
   cursor: pointer;
 }
 
-.diagram-node p {
+.diagram-title {
   margin: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  color: var(--diagram-text);
 }
 
 .diagram-node.closed,
@@ -104,16 +148,74 @@ body {
 }
 
 .diagram-node.blocked {
-  border: 2.5px solid var(--diagram-blocked);
+  border: 2px solid var(--diagram-blocked);
 }
 
 .diagram-node.frontier {
-  border: 4px solid var(--diagram-frontier);
+  box-shadow: 0 0 0 2px var(--diagram-frontier);
+}
+
+.diagram-frontier-tag {
+  background: var(--diagram-frontier);
+  color: var(--background);
+}
+
+.flow-status-chip[data-status="done"] {
+  background: var(--status-done);
+  color: var(--status-done-foreground);
+  border-color: var(--status-done-border);
+}
+
+.flow-status-chip[data-status="blocked"] {
+  background: var(--status-blocked);
+  color: var(--status-blocked-foreground);
+  border-color: var(--status-blocked-border);
+}
+
+.flow-status-chip[data-status="ready"] {
+  background: var(--status-ready);
+  color: var(--status-ready-foreground);
+  border-color: var(--status-ready-border);
+}
+
+.flow-status-chip[data-status="validated"] {
+  background: var(--status-validated);
+  color: var(--status-validated-foreground);
+  border-color: var(--status-validated-border);
+}
+
+.flow-status-chip[data-status="reviewed"] {
+  background: var(--status-reviewed);
+  color: var(--status-reviewed-foreground);
+  border-color: var(--status-reviewed-border);
+}
+
+.flow-status-chip[data-status="open"] {
+  background: var(--status-open);
+  color: var(--status-open-foreground);
+  border-color: var(--status-open-border);
+}
+
+.flow-status-chip[data-status="merged"] {
+  background: var(--status-merged);
+  color: var(--status-merged-foreground);
+  border-color: var(--status-merged-border);
+}
+
+.flow-status-chip[data-status="closed"] {
+  background: var(--status-closed);
+  color: var(--status-closed-foreground);
+  border-color: var(--status-closed-border);
 }
 
 .react-flow__edge-path {
   stroke: var(--diagram-line);
   stroke-width: 1.5;
+}
+
+.diagram-edge-process .react-flow__edge-path {
+  stroke: var(--diagram-process);
+  stroke-dasharray: 5 4;
 }
 
 .react-flow {
@@ -125,6 +227,13 @@ body {
   --xy-edge-label-background-color: var(--background);
   --xy-edge-label-color: var(--diagram-text);
   --xy-attribution-background-color: transparent;
+  --xy-controls-button-background-color: var(--card);
+  --xy-controls-button-background-color-hover: var(--muted);
+  --xy-controls-button-color: var(--foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-node-background-color: var(--diagram-muted);
+  --xy-minimap-mask-background-color: rgba(128, 128, 128, 0.2);
 }
 
 .react-flow__attribution a {
