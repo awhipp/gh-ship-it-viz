@@ -1,6 +1,8 @@
 import type { Blocker, StageGroup } from "../api/types";
 import { STAGE_ORDER } from "../copy";
 
+export { stripTitlePrefix } from "../copy";
+
 export function stageNames(byStage: Record<string, number>): string[] {
   return STAGE_ORDER.filter((stage) => byStage[stage] > 0);
 }

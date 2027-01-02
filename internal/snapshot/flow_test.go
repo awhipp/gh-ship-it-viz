@@ -30,7 +30,7 @@ func TestBuildGraphMarksEachNodeWithOneStatePerPrecedence(t *testing.T) {
 		{Number: 4, Kind: KindTicket, State: "OPEN", Labels: []string{"ship-it:validated"}},
 		{Number: 5, Kind: KindTicket, State: "OPEN", Labels: []string{"ship-it:ticket"}},
 		{Number: 6, Kind: KindSpec, State: "CLOSED"},
-	})
+	}, nil)
 
 	want := map[int]string{1: "closed", 2: "blocked", 3: "reviewed", 4: "validated", 5: "open", 6: "closed"}
 	for n, mark := range want {
@@ -44,9 +44,9 @@ func TestBuildGraphEdgesRunFromBlockerToBlockedAndAreDistinct(t *testing.T) {
 	g := BuildGraph([]Artifact{
 		{Number: 10, Kind: KindTicket, State: "CLOSED"},
 		{Number: 11, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{{Number: 10, State: "CLOSED"}, {Number: 10, State: "CLOSED"}}},
-	})
+	}, nil)
 
-	want := []GraphEdge{{From: 10, To: 11}}
+	want := []GraphEdge{{From: 10, To: 11, Kind: EdgeBlocks}}
 	if !reflect.DeepEqual(g.Edges, want) {
 		t.Errorf("edges = %+v, want %+v", g.Edges, want)
 	}
@@ -57,7 +57,7 @@ func TestBuildGraphExternalBlockerIsOneMarklessNode(t *testing.T) {
 	g := BuildGraph([]Artifact{
 		{Number: 11, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{ext}},
 		{Number: 12, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{ext}},
-	})
+	}, nil)
 
 	var externals []GraphNode
 	for _, n := range g.Nodes {
@@ -65,7 +65,7 @@ func TestBuildGraphExternalBlockerIsOneMarklessNode(t *testing.T) {
 			externals = append(externals, n)
 		}
 	}
-	want := []GraphNode{{Number: 42, Title: "Shared auth", URL: ext.URL, State: "OPEN", External: true}}
+	want := []GraphNode{{Number: 42, Title: "Shared auth", URL: ext.URL, State: "OPEN", Kind: "external", External: true, Repo: "otherorg/shared"}}
 	if !reflect.DeepEqual(externals, want) {
 		t.Errorf("external nodes = %+v, want %+v", externals, want)
 	}
@@ -78,7 +78,7 @@ func TestBuildGraphFrontierFlagOnlyOnFrontierTicket(t *testing.T) {
 	g := BuildGraph([]Artifact{
 		{Number: 1, Kind: KindTicket, State: "OPEN", Frontier: true},
 		{Number: 2, Kind: KindTicket, State: "OPEN"},
-	})
+	}, nil)
 
 	if !nodeByNumber(t, g, 1).Frontier || nodeByNumber(t, g, 2).Frontier {
 		t.Errorf("frontier flags = %v and %v, want true only on node 1", nodeByNumber(t, g, 1).Frontier, nodeByNumber(t, g, 2).Frontier)
@@ -228,3 +228,375 @@ func TestBuildFlowExposesRefreshingAndDiscoveredPlaceholderLinks(t *testing.T) {
 		t.Errorf("flow JSON = %s, want refreshing true", body)
 	}
 }
+
+func TestBuildFlowEmitsBranchAndNullablePullRequest(t *testing.T) {
+	withoutPR := BuildFlow(Flow{
+		Repository: "acme/api",
+		Slug:       "flow-a",
+		Branch:     "feat/flow-a",
+	}, Snapshot{State: StateReady})
+	body, err := json.Marshal(withoutPR)
+	if err != nil {
+		t.Fatalf("marshal without PR: %v", err)
+	}
+	if !strings.Contains(string(body), `"branch":"feat/flow-a"`) {
+		t.Errorf("flow JSON = %s, want branch feat/flow-a", body)
+	}
+	if !strings.Contains(string(body), `"pullRequest":null`) {
+		t.Errorf("flow JSON = %s, want pullRequest null", body)
+	}
+
+	inputPR := &PullRequest{Number: 99, State: "OPEN", URL: "https://github.com/acme/api/pull/99", Stale: true}
+	withPR := BuildFlow(Flow{
+		Repository:  "acme/api",
+		Slug:        "flow-a",
+		Branch:      "feat/flow-a",
+		PullRequest: inputPR,
+	}, Snapshot{State: StateReady})
+	if withPR.PullRequest == nil || *withPR.PullRequest != *inputPR {
+		t.Fatalf("pullRequest = %+v, want %+v", withPR.PullRequest, inputPR)
+	}
+	withPR.PullRequest.State = "CLOSED"
+	if inputPR.State != "OPEN" {
+		t.Errorf("mutating document PR mutated input PR: got %q, want OPEN", inputPR.State)
+	}
+}
+
+func TestBuildFlowDeduplicatesMultiLabelArtifactsPreferringBug(t *testing.T) {
+	b1 := Blocker{Number: 30, Title: "First", URL: "https://github.com/acme/api/issues/30", State: "OPEN"}
+	b2 := Blocker{Number: 31, Title: "Second", URL: "https://github.com/acme/api/issues/31", State: "OPEN"}
+	b3 := Blocker{Number: 32, Title: "Bug only", URL: "https://github.com/acme/api/issues/32", State: "OPEN"}
+
+	ticketLabels := []string{"ship-it:ticket", "ship-it:validated"}
+	bugLabels := []string{"ship-it:bug", "ship-it:ticket", "priority:high"}
+	ticketBlockers := []Blocker{b1, b2}
+	bugBlockers := []Blocker{b2, b3}
+
+	cases := []struct {
+		name         string
+		artifacts    []Artifact
+		wantOrder    []int
+		wantLabels   []string
+		wantBlockers []Blocker
+	}{
+		{
+			name: "ticket before bug",
+			artifacts: []Artifact{
+				{Number: 7, Title: "Setup", State: "CLOSED", Kind: KindTicket, Labels: []string{"ship-it:ticket"}},
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindTicket, Labels: ticketLabels, Blockers: ticketBlockers, Frontier: true},
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindBug, Labels: bugLabels, Blockers: bugBlockers},
+			},
+			wantOrder:    []int{7, 12},
+			wantLabels:   []string{"ship-it:ticket", "ship-it:validated", "ship-it:bug", "priority:high"},
+			wantBlockers: []Blocker{b1, b2, b3},
+		},
+		{
+			name: "bug before ticket",
+			artifacts: []Artifact{
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindBug, Labels: bugLabels, Blockers: bugBlockers},
+				{Number: 12, Title: "Prepared bug", State: "OPEN", Kind: KindTicket, Labels: ticketLabels, Blockers: ticketBlockers, Frontier: true},
+				{Number: 7, Title: "Setup", State: "CLOSED", Kind: KindTicket, Labels: []string{"ship-it:ticket"}},
+			},
+			wantOrder:    []int{12, 7},
+			wantLabels:   []string{"ship-it:bug", "ship-it:ticket", "priority:high", "ship-it:validated"},
+			wantBlockers: []Blocker{b2, b3, b1},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := BuildFlow(Flow{
+				Repository:   "acme/api",
+				Slug:         "flow-a",
+				TicketCounts: &TicketCounts{Closed: 1, Open: 1, OpenValidated: 1},
+				Artifacts:    tc.artifacts,
+			}, Snapshot{State: StateReady})
+
+			var gotOrder []int
+			for _, iss := range d.Issues {
+				gotOrder = append(gotOrder, iss.Number)
+			}
+			if !reflect.DeepEqual(gotOrder, tc.wantOrder) {
+				t.Fatalf("issue numbers = %v, want %v", gotOrder, tc.wantOrder)
+			}
+
+			var iss12 Issue
+			for _, iss := range d.Issues {
+				if iss.Number == 12 {
+					iss12 = iss
+				}
+			}
+			if iss12.Kind != KindBug {
+				t.Errorf("issue 12 kind = %q, want %q", iss12.Kind, KindBug)
+			}
+			if !iss12.Frontier {
+				t.Errorf("issue 12 frontier = false, want true")
+			}
+			if !reflect.DeepEqual(iss12.Labels, tc.wantLabels) {
+				t.Errorf("issue 12 labels = %v, want %v", iss12.Labels, tc.wantLabels)
+			}
+			if !reflect.DeepEqual(iss12.Blockers, tc.wantBlockers) {
+				t.Errorf("issue 12 blockers = %+v, want %+v", iss12.Blockers, tc.wantBlockers)
+			}
+
+			if d.Totals.FrontierTicket == nil || *d.Totals.FrontierTicket != 12 {
+				t.Errorf("frontierTicket = %v, want 12", d.Totals.FrontierTicket)
+			}
+			if len(d.Totals.OpenBlockers) != 3 {
+				t.Errorf("openBlockers len = %d (%+v), want 3", len(d.Totals.OpenBlockers), d.Totals.OpenBlockers)
+			}
+
+			inFlow12 := 0
+			for _, n := range d.Graph.Nodes {
+				if n.Number == 12 {
+					inFlow12++
+					if !n.Frontier {
+						t.Errorf("graph node 12 frontier = false, want true")
+					}
+				}
+			}
+			if inFlow12 != 1 {
+				t.Errorf("graph node 12 count = %d, want 1", inFlow12)
+			}
+
+			if len(ticketLabels) != 2 || len(bugLabels) != 3 || len(ticketBlockers) != 2 || len(bugBlockers) != 2 {
+				t.Errorf("input slices mutated during dedupe")
+			}
+		})
+	}
+}
+
+func TestOpenBlockersExcludesUnpreparedBug(t *testing.T) {
+	d := BuildFlow(Flow{
+		Repository:   "acme/api",
+		Slug:         "flow-a",
+		TicketCounts: &TicketCounts{Open: 0},
+		Artifacts: []Artifact{
+			{
+				Number:   15,
+				State:    "OPEN",
+				Kind:     KindBug,
+				Labels:   []string{"ship-it:bug"},
+				Blockers: []Blocker{{Number: 40, Title: "External", State: "OPEN"}},
+			},
+		},
+	}, Snapshot{State: StateReady})
+	if len(d.Totals.OpenBlockers) != 0 {
+		t.Errorf("openBlockers = %+v, want empty for unprepared bug", d.Totals.OpenBlockers)
+	}
+}
+
+func TestBuildGraphDeduplicatesDirectCallPreferringBug(t *testing.T) {
+	g := BuildGraph([]Artifact{
+		{Number: 12, Title: "Bug fix", State: "OPEN", Kind: KindTicket, Frontier: true, Labels: []string{"ship-it:ticket"}},
+		{Number: 12, Title: "Bug fix", State: "OPEN", Kind: KindBug, Labels: []string{"ship-it:bug"}},
+	}, nil)
+
+	if len(g.Nodes) != 1 {
+		t.Fatalf("nodes len = %d, want 1", len(g.Nodes))
+	}
+	n := g.Nodes[0]
+	if n.Kind != KindBug || !n.Frontier {
+		t.Errorf("node = %+v, want kind %q and frontier true", n, KindBug)
+	}
+}
+
+func TestBuildGraphCreatesPullRequestNodeWithMarksAndInFlowPrecedence(t *testing.T) {
+	cases := []struct {
+		name     string
+		state    string
+		wantMark string
+	}{
+		{name: "merged lowercase", state: "merged", wantMark: MarkMerged},
+		{name: "closed uppercase", state: "CLOSED", wantMark: MarkClosed},
+		{name: "open mixed", state: "Open", wantMark: MarkOpen},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := &PullRequest{Number: 55, State: tc.state, URL: "https://github.com/acme/api/pull/55", Stale: true}
+			g := BuildGraph([]Artifact{
+				{
+					Number:   10,
+					Kind:     KindTicket,
+					State:    "CLOSED",
+					Blockers: []Blocker{{Number: 55, Title: "Colliding external", URL: "https://github.com/other/repo/issues/55", State: "OPEN"}},
+				},
+			}, pr)
+
+			count := 0
+			for _, n := range g.Nodes {
+				if n.Number == 55 {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("node 55 count = %d, want 1", count)
+			}
+			got := nodeByNumber(t, g, 55)
+			want := GraphNode{
+				Number:   55,
+				Title:    "Pull request #55",
+				URL:      pr.URL,
+				State:    pr.State,
+				Kind:     "pr",
+				Mark:     tc.wantMark,
+				Frontier: false,
+				External: false,
+			}
+			if got != want {
+				t.Errorf("pr node = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestBuildGraphParsesExternalRepoAndOmitsInvalidURLs(t *testing.T) {
+	blockers := []Blocker{
+		{Number: 101, Title: "Issue URL", URL: "https://github.com/org-a/repo-a/issues/101", State: "CLOSED"},
+		{Number: 102, Title: "PR URL", URL: "https://github.com/org-b/repo-b/pull/102/files", State: "OPEN"},
+		{Number: 103, Title: "Empty URL", URL: "", State: "OPEN"},
+		{Number: 104, Title: "No host", URL: "/org-c/repo-c/issues/104", State: "OPEN"},
+		{Number: 105, Title: "Blob URL", URL: "https://github.com/org-d/repo-d/blob/main/file.go", State: "OPEN"},
+		{Number: 106, Title: "Trailing slash", URL: "https://github.com/org-e/repo-e/issues/", State: "OPEN"},
+	}
+	g := BuildGraph([]Artifact{{Number: 10, Kind: KindTicket, State: "OPEN", Blockers: blockers}}, nil)
+
+	wantRepo := map[int]string{
+		101: "org-a/repo-a",
+		102: "org-b/repo-b",
+		103: "",
+		104: "",
+		105: "",
+		106: "",
+	}
+	for num, want := range wantRepo {
+		node := nodeByNumber(t, g, num)
+		if node.Kind != "external" || !node.External || node.Mark != "" {
+			t.Errorf("external node %d = %+v, want kind=external, external=true, empty mark", num, node)
+		}
+		if node.Repo != want {
+			t.Errorf("external node %d repo = %q, want %q", num, node.Repo, want)
+		}
+		raw, err := json.Marshal(node)
+		if err != nil {
+			t.Fatalf("marshal node %d: %v", num, err)
+		}
+		hasRepo := strings.Contains(string(raw), `"repo":`)
+		if (want != "") != hasRepo {
+			t.Errorf("node %d JSON = %s, want repo present=%v", num, raw, want != "")
+		}
+		if strings.Contains(string(raw), `"mark":`) {
+			t.Errorf("node %d JSON unexpectedly includes mark: %s", num, raw)
+		}
+	}
+}
+
+func TestBuildGraphAppendsProcessEdgesAcrossTiersAndSkipsShadows(t *testing.T) {
+	t.Run("full tier chain with external blocker and ticket-to-bug blocker", func(t *testing.T) {
+		pr := &PullRequest{Number: 90, State: "OPEN", URL: "https://github.com/acme/api/pull/90"}
+		g := BuildGraph([]Artifact{
+			{Number: 1, Kind: KindMap, State: "CLOSED"},
+			{Number: 2, Kind: KindDecision, State: "CLOSED"},
+			{Number: 3, Kind: KindSpec, State: "OPEN"},
+			{
+				Number:   10,
+				Kind:     KindTicket,
+				State:    "OPEN",
+				Blockers: []Blocker{{Number: 99, Title: "External", URL: "https://github.com/ext/lib/issues/99", State: "OPEN"}},
+			},
+			{
+				Number:   11,
+				Kind:     KindBug,
+				State:    "OPEN",
+				Blockers: []Blocker{{Number: 10, State: "OPEN"}},
+			},
+			{
+				Number:   12,
+				Kind:     KindTicket,
+				State:    "OPEN",
+				Blockers: []Blocker{{Number: 3, State: "OPEN"}},
+			},
+		}, pr)
+
+		want := []GraphEdge{
+			{From: 99, To: 10, Kind: EdgeBlocks},
+			{From: 10, To: 11, Kind: EdgeBlocks},
+			{From: 3, To: 12, Kind: EdgeBlocks},
+			{From: 1, To: 2, Kind: EdgeProcess},
+			{From: 2, To: 3, Kind: EdgeProcess},
+			{From: 3, To: 10, Kind: EdgeProcess},
+			{From: 11, To: 90, Kind: EdgeProcess},
+			{From: 12, To: 90, Kind: EdgeProcess},
+		}
+		if !reflect.DeepEqual(g.Edges, want) {
+			t.Errorf("edges = %+v, want %+v", g.Edges, want)
+		}
+	})
+
+	t.Run("skips empty intermediate tiers and shadows existing blocks edge", func(t *testing.T) {
+		pr := &PullRequest{Number: 91, State: "MERGED", URL: "https://github.com/acme/api/pull/91"}
+		g := BuildGraph([]Artifact{
+			{Number: 1, Kind: KindMap, State: "OPEN"},
+			{Number: 10, Kind: KindTicket, State: "OPEN", Blockers: []Blocker{{Number: 1, State: "OPEN"}}},
+			{Number: 11, Kind: KindTicket, State: "OPEN"},
+		}, pr)
+
+		want := []GraphEdge{
+			{From: 1, To: 10, Kind: EdgeBlocks},
+			{From: 1, To: 11, Kind: EdgeProcess},
+			{From: 10, To: 91, Kind: EdgeProcess},
+			{From: 11, To: 91, Kind: EdgeProcess},
+		}
+		if !reflect.DeepEqual(g.Edges, want) {
+			t.Errorf("edges = %+v, want %+v", g.Edges, want)
+		}
+	})
+
+	t.Run("connects last non-empty pre-ticket tier to pr when no ticket or bug exists", func(t *testing.T) {
+		pr := &PullRequest{Number: 92, State: "OPEN", URL: "https://github.com/acme/api/pull/92"}
+		g := BuildGraph([]Artifact{
+			{Number: 1, Kind: KindMap, State: "CLOSED"},
+			{Number: 2, Kind: KindDecision, State: "CLOSED"},
+		}, pr)
+
+		want := []GraphEdge{
+			{From: 1, To: 2, Kind: EdgeProcess},
+			{From: 2, To: 92, Kind: EdgeProcess},
+		}
+		if !reflect.DeepEqual(g.Edges, want) {
+			t.Errorf("edges = %+v, want %+v", g.Edges, want)
+		}
+	})
+
+	t.Run("skips self-edges", func(t *testing.T) {
+		pr := &PullRequest{Number: 10, State: "OPEN", URL: "https://github.com/acme/api/pull/10"}
+		g := BuildGraph([]Artifact{
+			{Number: 10, Kind: KindTicket, State: "OPEN"},
+		}, pr)
+
+		if len(g.Edges) != 0 {
+			t.Errorf("edges = %+v, want none when ticket shares pr number", g.Edges)
+		}
+	})
+}
+
+func TestBuildFlowPassesPullRequestToGraph(t *testing.T) {
+	pr := &PullRequest{Number: 88, State: "OPEN", URL: "https://github.com/acme/api/pull/88", Stale: true}
+	d := BuildFlow(Flow{
+		Repository:  "acme/api",
+		Slug:        "flow-a",
+		PullRequest: pr,
+		Artifacts:   []Artifact{{Number: 10, Kind: KindTicket, State: "CLOSED"}},
+	}, Snapshot{State: StateReady})
+
+	node := nodeByNumber(t, d.Graph, 88)
+	if node.Kind != "pr" || node.Mark != MarkOpen {
+		t.Errorf("flow graph pr node = %+v, want kind=pr mark=open", node)
+	}
+	wantEdge := GraphEdge{From: 10, To: 88, Kind: EdgeProcess}
+	if !reflect.DeepEqual(d.Graph.Edges, []GraphEdge{wantEdge}) {
+		t.Errorf("flow graph edges = %+v, want %+v", d.Graph.Edges, []GraphEdge{wantEdge})
+	}
+}
+
+

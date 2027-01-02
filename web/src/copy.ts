@@ -1,4 +1,4 @@
-import type { AttentionReason } from "./api/types";
+import type { AttentionReason, GraphNodeKind, Issue } from "./api/types";
 
 export const STAGE_ORDER = [
   "Plan",
@@ -216,10 +216,6 @@ export const FLOW_COUNTERS = {
     label: "Open validated",
     tooltip: "Open tickets in this flow marked as validated.",
   },
-  currentStage: {
-    label: "Current stage",
-    tooltip: "The derived pipeline stage for this flow.",
-  },
   upNext: {
     label: "Up next",
     tooltip: TERM_TOOLTIPS.upNext,
@@ -230,9 +226,200 @@ export const FLOW_COUNTERS = {
   },
 } as const;
 
-export function currentStageTooltip(stage: string | null): string {
-  if (!stage) {
-    return `${FLOW_COUNTERS.currentStage.tooltip} No current stage is set.`;
+export const STEPPER_STAGES = STAGE_ORDER.filter(
+  (stage): stage is Exclude<PipelineStage, "Loading" | "Unknown"> =>
+    stage !== "Loading" && stage !== "Unknown",
+);
+
+export interface IssueGroupDef {
+  id: "planning" | "spec" | "tickets" | "bugs";
+  heading: "Planning" | "Spec" | "Tickets" | "Bugs";
+  kinds: readonly string[];
+}
+
+export const ISSUE_GROUPS: readonly IssueGroupDef[] = [
+  { id: "planning", heading: "Planning", kinds: ["map", "decision"] },
+  { id: "spec", heading: "Spec", kinds: ["spec"] },
+  { id: "tickets", heading: "Tickets", kinds: ["ticket"] },
+  { id: "bugs", heading: "Bugs", kinds: ["bug"] },
+];
+
+export const NODE_KIND_LABELS: Record<GraphNodeKind, string> = {
+  map: "Map",
+  decision: "Decision",
+  spec: "Spec",
+  ticket: "Ticket",
+  bug: "Bug",
+  pr: "Pull request",
+  external: "External",
+};
+
+export const FLOW_VIEW_COPY = {
+  noStageSet: "No current stage is set.",
+  emptyIssues: "No issues in this flow.",
+  emptyOpenIssues: "No open issues in this flow.",
+  openOnlyLabel: "Open only",
+  stepperLabel: "Flow stage",
+  ticketProgressLabel: "Ticket progress",
+  branchLabel: "Branch",
+} as const;
+
+export interface DiagramLegendStatusItem {
+  status: StatusChipKey;
+  label: string;
+  description: string;
+}
+
+export const DIAGRAM_LEGEND = {
+  heading: "Legend",
+  statusesHeading: "Node statuses",
+  markersHeading: "Cards and edges",
+  statuses: [
+    { status: "done", label: "Done", description: "closed item" },
+    { status: "blocked", label: "Blocked", description: "open blocker" },
+    { status: "ready", label: "Ready", description: "unblocked ticket or bug" },
+    { status: "validated", label: "Validated", description: "passed validation" },
+    { status: "reviewed", label: "Reviewed", description: "passed review" },
+    { status: "open", label: "Open", description: "open item or pull request" },
+    { status: "merged", label: "Merged", description: "merged pull request" },
+    { status: "closed", label: "Closed", description: "closed unmerged pull request" },
+  ] as readonly DiagramLegendStatusItem[],
+  frontier: {
+    tag: "Up next",
+    label: "Frontier item (accent ring)",
+  },
+  external: {
+    label: "External blocker (dashed card)",
+  },
+  blocksEdge: {
+    label: "Blocks edge (solid)",
+  },
+  processEdge: {
+    label: "Process edge (dashed)",
+  },
+} as const;
+
+export const DETAIL_SHEET_COPY = {
+  closeLabel: "Close details",
+  labelsHeading: "Labels",
+  noLabels: "No labels",
+  blockedByHeading: "Blocked by",
+  blockingHeading: "Blocking",
+  none: "None",
+  openOnGitHub: "Open on GitHub",
+  dialogLabel: (number: number, title: string) => `Details for #${number} ${title}`,
+} as const;
+
+const TITLE_PREFIX_RE = /^\[[^\]\s]+\]\s+(?:map|decision(?:\s+ticket)?|spec|ticket|bug):\s*/i;
+
+export function stripTitlePrefix(title: string): string {
+  const trimmed = title.trim();
+  const stripped = trimmed.replace(TITLE_PREFIX_RE, "").trim();
+  return stripped || trimmed;
+}
+
+export interface FormattedLabelChip {
+  text: string;
+  isShipIt: boolean;
+}
+
+export function formatLabelChip(label: string): FormattedLabelChip {
+  if (label.startsWith("ship-it:")) {
+    return { text: label.slice("ship-it:".length), isShipIt: true };
   }
-  return `${stage} — ${stageDescription(stage)}`;
+  return { text: label, isShipIt: false };
+}
+
+export type IssueMark = "open" | "closed" | "validated" | "reviewed" | "blocked";
+
+export function deriveIssueMark(issue: Pick<Issue, "state" | "labels" | "blockers">): IssueMark {
+  if (issue.state.toUpperCase() === "CLOSED") return "closed";
+  if (issue.blockers.some((blocker) => blocker.state.toUpperCase() === "OPEN")) return "blocked";
+  if (issue.labels.includes("ship-it:reviewed")) return "reviewed";
+  if (issue.labels.includes("ship-it:validated")) return "validated";
+  return "open";
+}
+
+export type StatusChipKey =
+  | "merged"
+  | "closed"
+  | "done"
+  | "blocked"
+  | "reviewed"
+  | "validated"
+  | "ready"
+  | "open";
+
+export interface StatusChipInput {
+  kind?: string;
+  state: string;
+  mark?: string;
+  external?: boolean;
+  stale?: boolean;
+}
+
+export interface StatusChipMeta {
+  status: StatusChipKey;
+  label: string;
+  stale: boolean;
+}
+
+export function statusChipMeta({
+  kind,
+  state,
+  mark,
+  external = false,
+  stale = false,
+}: StatusChipInput): StatusChipMeta {
+  const upperState = state.toUpperCase();
+  if (kind === "pr") {
+    const prMark =
+      mark ?? (upperState === "MERGED" ? "merged" : upperState === "CLOSED" ? "closed" : "open");
+    if (prMark === "merged") return { status: "merged", label: "Merged", stale: false };
+    if (prMark === "closed") return { status: "closed", label: "Closed", stale: false };
+    return { status: "open", label: "Open", stale };
+  }
+  if (external && !mark) {
+    return upperState === "CLOSED"
+      ? { status: "done", label: "Done", stale: false }
+      : { status: "open", label: "Open", stale: false };
+  }
+  const effectiveMark = mark ?? (upperState === "CLOSED" ? "closed" : "open");
+  switch (effectiveMark) {
+    case "closed":
+      return { status: "done", label: "Done", stale: false };
+    case "blocked":
+      return { status: "blocked", label: "Blocked", stale: false };
+    case "reviewed":
+      return { status: "reviewed", label: "Reviewed", stale: false };
+    case "validated":
+      return { status: "validated", label: "Validated", stale: false };
+    default:
+      if (kind === "ticket" || kind === "bug") {
+        return { status: "ready", label: "Ready", stale: false };
+      }
+      return { status: "open", label: "Open", stale: false };
+  }
+}
+
+export interface UpNextDisplay {
+  text: string;
+  fullTitle: string;
+}
+
+export function upNextText(
+  frontierNumber: number | null,
+  issues: readonly Pick<Issue, "number" | "title">[],
+): UpNextDisplay | null {
+  if (frontierNumber === null) return null;
+  const match = issues.find((issue) => issue.number === frontierNumber);
+  if (!match) {
+    const text = `Up next: #${frontierNumber}`;
+    return { text, fullTitle: text };
+  }
+  const stripped = stripTitlePrefix(match.title);
+  return {
+    text: stripped ? `Up next: #${frontierNumber} ${stripped}` : `Up next: #${frontierNumber}`,
+    fullTitle: match.title,
+  };
 }

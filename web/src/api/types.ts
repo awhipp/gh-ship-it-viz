@@ -128,11 +128,20 @@ export interface Blocker {
   state: string;
 }
 
+export interface PullRequest {
+  number: number;
+  state: string;
+  url: string;
+  stale: boolean;
+}
+
 export interface Issue {
   number: number;
   title: string;
+  url: string;
   state: string;
   kind: string;
+  labels: string[];
   blockers: Blocker[];
   frontier: boolean;
 }
@@ -146,19 +155,33 @@ export interface FlowTotals {
   openBlockers: Blocker[];
 }
 
+export type GraphNodeKind =
+  | "map"
+  | "decision"
+  | "spec"
+  | "ticket"
+  | "bug"
+  | "pr"
+  | "external";
+
+export type GraphEdgeKind = "blocks" | "process";
+
 export interface GraphNode {
   number: number;
   title: string;
   url: string;
   state: string;
+  kind: GraphNodeKind;
   mark?: string;
   frontier: boolean;
   external: boolean;
+  repo?: string;
 }
 
 export interface GraphEdge {
   from: number;
   to: number;
+  kind: GraphEdgeKind;
 }
 
 export interface Graph {
@@ -172,6 +195,8 @@ export interface FlowDocument extends Envelope {
   slug: string;
   stage: string | null;
   badges: { text: string }[];
+  branch: string;
+  pullRequest: PullRequest | null;
   readError: string;
   refreshing: boolean;
   totals: FlowTotals;

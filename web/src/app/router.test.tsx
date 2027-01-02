@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router";
 import { router } from "./router";
@@ -54,7 +54,8 @@ describe("router", () => {
     expect(await screen.findByRole("heading", { name: "Issues" })).toBeInTheDocument();
     expect(window.location.pathname).toBe("/repos/acme/widgets/flows/alpha");
 
-    fireEvent.click(screen.getByRole("link", { name: "acme/widgets" }));
+    const breadcrumb = screen.getByRole("navigation", { name: "Breadcrumb" });
+    fireEvent.click(within(breadcrumb).getByRole("link", { name: "acme/widgets" }));
     expect(await screen.findByRole("link", { name: "alpha" })).toBeInTheDocument();
     expect(window.location.pathname).toBe("/repos/acme/widgets");
     expect(fetchMock.mock.calls.every(([input]) => String(input).startsWith("/api/"))).toBe(true);
